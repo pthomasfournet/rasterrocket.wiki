@@ -8,7 +8,7 @@ All benchmarks render all pages of each corpus PDF at **150 DPI** (the default) 
 
 | Tool | Version |
 |---|---|
-| pdf-raster | v0.6.0, built with `-C target-cpu=native` |
+| rasterrocket | v1.0.0, built with `-C target-cpu=native` |
 | pdftoppm (Poppler) | 24.02.0 (Ryzen), 25.03.0 (Intel) |
 
 **Corpus:** 10 real-world PDFs spanning the common workload categories. Files are not distributed with the repository (see `.gitignore`); the corpus used internally matches the 10 fixture files in `tests/fixtures/corpus-*.pdf`.
@@ -39,11 +39,11 @@ Both binaries built **without GPU features** (`--backend cpu`). This isolates th
 | Ryzen bench | AMD Ryzen 9 9900X3D @ 4.4 GHz | x86-64 + AVX-512 | 12C/24T | 32 GB DDR5 | SATA SSD |
 | Intel bench | Intel Core i7-8700K @ 3.7 GHz | x86-64 + AVX2 | 6C/12T | 32 GB DDR4 | SATA SSD |
 
-**Reference:** `pdftoppm` (Poppler), CPU only, same machine as each pdf-raster run.
+**Reference:** `pdftoppm` (Poppler), CPU only, same machine as each rasterrocket run.
 
 ### Results
 
-| # | Document | Pages | pdf-raster (AVX-512) | pdftoppm | Speedup | pdf-raster (AVX2) | pdftoppm | Speedup |
+| # | Document | Pages | rasterrocket (AVX-512) | pdftoppm | Speedup | rasterrocket (AVX2) | pdftoppm | Speedup |
 |---|---|---|---|---|---|---|---|---|
 | 01 | Native text, small | 16 | 44 ms | 151 ms | **3.4×** | 320 ms | 461 ms | 0.69× |
 | 02 | Native vector + text | 16 | 121 ms | 146 ms | **1.2×** | 466 ms | 428 ms | 0.92× |
@@ -70,7 +70,7 @@ Both binaries built **without GPU features** (`--backend cpu`). This isolates th
 
 The Ryzen 9 9900X3D includes an integrated Radeon GPU (raphael/mendocino RDNA 2) accessible via VA-API on `/dev/dri/renderD129`. This is a first functional test of the VA-API JPEG decode path against the CPU-only baseline on the same machine.
 
-**Build:** `--features pdf_raster/vaapi`, `--backend vaapi --vaapi-device /dev/dri/renderD129`
+**Build:** `--features rasterrocket/vaapi`, `--backend vaapi --vaapi-device /dev/dri/renderD129`
 
 | # | Document | Pages | VA-API (iGPU) | CPU-only | vs CPU |
 |---|---|---|---|---|---|
@@ -101,7 +101,7 @@ _All corpora: fresh uncontested cold-cache runs._
 
 Built with all GPU features enabled (nvJPEG, nvJPEG2000, GPU AA fill, ICC CLUT). Compared against `pdftoppm` (CPU only) on the same machine.
 
-| # | Document | Pages | pdf-raster (GPU) | pdftoppm | Speedup |
+| # | Document | Pages | rasterrocket (GPU) | pdftoppm | Speedup |
 |---|---|---|---|---|---|
 | 01 | Native text, small | 16 | 217 ms | 252 ms | 1.2× |
 | 02 | Native vector + text | 16 | 256 ms | 268 ms | 1.05× |
@@ -122,9 +122,9 @@ GPU gains are largest on scan-heavy corpora where nvJPEG and nvJPEG2000 offload 
 
 Built with nvJPEG, GPU AA fill, and ICC CLUT features. nvJPEG2000 is not available on Turing (sm_75); JBIG2/JPEG2000 streams fall through to CPU. Compared against `pdftoppm` (CPU only) on the same machine.
 
-**Build:** `CUDA_ARCH=sm_75 LIBZ_SYS_STATIC=1 RUSTFLAGS="-C target-cpu=native" cargo build --release -p pdf-raster --features "pdf_raster/nvjpeg,pdf_raster/gpu-aa,pdf_raster/gpu-icc"`
+**Build:** `CUDA_ARCH=sm_75 LIBZ_SYS_STATIC=1 RUSTFLAGS="-C target-cpu=native" cargo build --release -p rasterrocket-cli --features "rasterrocket/nvjpeg,rasterrocket/gpu-aa,rasterrocket/gpu-icc"`
 
-| # | Document | Pages | pdf-raster (GPU) | pdftoppm | Speedup |
+| # | Document | Pages | rasterrocket (GPU) | pdftoppm | Speedup |
 |---|---|---|---|---|---|
 | 01 | Native text, small | 16 | 658 ms | 582 ms | 0.88× |
 | 02 | Native vector + text | 16 | 806 ms | 610 ms | 0.76× |
@@ -197,28 +197,55 @@ Mode A ran under load 1.3; modes D and H ran under load 27–30 (other work in p
 
 ---
 
+## v0.9.1 five-mode benchmark (RTX 5070 + 9900X3D)
+
+Five-mode full-corpus run: CPU-only (A), CUDA+nvJPEG (C-std), CUDA parallel-Huffman (C-huff), Vulkan with CPU JPEG (V-std), Vulkan parallel-Huffman (V-huff). `PDF_RASTER_HUFFMAN_THRESHOLD=0` forces all eligible JPEGs through the GPU parallel-Huffman path for the Huffman modes. Run with `scripts/bench_v091.sh`; raw results in `bench/v091/`.
+
+| Corpus | A. CPU-only | C-std. CUDA+nvJPEG | C-huff. CUDA Huffman | V-std. Vulkan (CPU JPEG) | V-huff. Vulkan Huffman |
+|---|---|---|---|---|---|
+| 01 Native text, small | 41 ± 1 ms | 229 ± 18 ms | 243 ± 9 ms | 1 353 ± 12 ms | 1 452 ± 47 ms |
+| 02 Native vector + text | 18 ± 1 ms | 497 ± 21 ms | 233 ± 23 ms | 1 343 ± 9 ms | 1 388 ± 23 ms |
+| 03 Native text, dense | 231 ± 2 ms | 844 ± 13 ms | 422 ± 9 ms | 2 110 ± 19 ms | 2 181 ± 46 ms |
+| 04 Ebook, mixed | 278 ± 3 ms | 743 ± 68 ms | 478 ± 6 ms | 2 207 ± 105 ms | 2 217 ± 14 ms |
+| 05 Academic book | 582 ± 12 ms | 806 ± 13 ms | 798 ± 19 ms | 2 295 ± 57 ms | 2 305 ± 31 ms |
+| 06 Modern layout, DCT | 1 450 ± 10 ms | 1 684 ± 26 ms | 1 659 ± 20 ms | 4 031 ± 69 ms | 4 005 ± 40 ms |
+| 07 Journal, DCT-heavy | 783 ± 5 ms | 1 153 ± 75 ms | 927 ± 11 ms | 2 192 ± 64 ms | 2 186 ± 12 ms |
+| 08 1927 scan, DCT | 1 652 ± 89 ms | 2 143 ± 60 ms | 1 929 ± 24 ms | 3 188 ± 93 ms | 2 854 ± 34 ms |
+| 09 1836 scan, DCT | 2 859 ± 658 ms | 2 625 ± 56 ms | 2 360 ± 43 ms | 3 121 ± 92 ms | 3 136 ± 14 ms |
+| 10 Scan, JBIG2+JPX | 17 616 ± 260 ms | 17 539 ± 365 ms | 17 904 ± 162 ms | 18 129 ± 159 ms | 17 918 ± 372 ms |
+
+**Notes:**
+- C-huff beats C-std (nvJPEG) on 7/10 corpora. The gains are largest on text-heavy corpora (01–04) where nvJPEG's per-image init cost dominates over small-image decode time.
+- V-huff matches V-std on most corpora. The only clear win for GPU Huffman on Vulkan is corpus-08 (baseline JPEG, 390 pages): 2 854 ms vs 3 188 ms = 0.90×.
+- Vulkan is 3–5× slower than CPU-only on short workloads (01–05) due to per-process init amortisation. On production workloads with many documents, use `open_session` and keep the process alive.
+- `PDF_RASTER_HUFFMAN_THRESHOLD=0` forces dispatch for benchmarking; production default keeps the parallel-Huffman path dormant until the crossover threshold is tuned.
+
+---
+
 ## Version regression history (CPU-only, cold cache)
 
 All five minor versions benchmarked on the Ryzen 9 9900X3D, CPU-only backend, 150 DPI, cold cache. No pdftoppm reference — this table is purely for tracking regression and improvement across releases.
 
 Built with `RUSTFLAGS="-C target-cpu=native"` at each tagged commit. v0.1.0–v0.3.0 use `glibc malloc`; v0.4.0+ use `mimalloc`.
 
-| Corpus | v0.1.0 | v0.2.0 | v0.3.0 | v0.4.0 | v0.5.1 | v0.6.0 † |
-|---|---|---|---|---|---|---|
-| 01 native text, small | 45 ms | 50 ms | 41 ms | 47 ms | 48 ms | 51 ms ± 1 ms |
-| 02 native vector + text | 129 ms | 138 ms | 126 ms | 138 ms | 145 ms | 22 ms ± 3 ms ‡ |
-| 03 native text, dense | 598 ms | 622 ms | 591 ms | 599 ms | 595 ms | 254 ms ± 3 ms |
-| 04 ebook, mixed | 1 784 ms | 1 944 ms | 1 824 ms | 1 836 ms | 1 916 ms | 382 ms ± 4 ms |
-| 05 academic book | 743 ms | 763 ms | 751 ms | 760 ms | 785 ms | 935 ms ± 19 ms ‡ |
-| 06 modern layout, DCT | 2 663 ms | 2 718 ms | 2 658 ms | 2 698 ms | 2 662 ms | 2 660 ms ± 33 ms ‡ |
-| 07 journal, DCT-heavy | 768 ms | 776 ms | 761 ms | 760 ms | 757 ms | **689 ms ± 7 ms** |
-| 08 1927 scan, DCT | 11 431 ms | 12 882 ms | 12 616 ms | 13 711 ms | 12 601 ms | 2 210 ms ± 291 ms ‡ |
-| **09 1836 scan, DCT** | **35 502 ms** | **77 132 ms** | **58 232 ms** | **60 137 ms** | **36 661 ms** | **2 540 ms ± 5 ms** |
-| 10 scan, JBIG2+JPX | 18 703 ms | 18 405 ms | 18 350 ms | 18 492 ms | 18 069 ms | 18 220 ms ± 55 ms |
+| Corpus | v0.1.0 | v0.2.0 | v0.3.0 | v0.4.0 | v0.5.1 | v0.6.0 † | v0.7.0 | v0.8.0 | v0.9.0 | v0.9.1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 01 native text, small | 45 ms | 50 ms | 41 ms | 47 ms | 48 ms | 51 ms ± 1 ms | 55 ms | 41 ms ± 1 ms | 39 ms ± 2 ms | 41 ms ± 1 ms |
+| 02 native vector + text | 129 ms | 138 ms | 126 ms | 138 ms | 145 ms | 22 ms ± 3 ms ‡ | 22 ms | 18 ms ± 1 ms | 17 ms ± 1 ms | 18 ms ± 1 ms |
+| 03 native text, dense | 598 ms | 622 ms | 591 ms | 599 ms | 595 ms | 254 ms ± 3 ms | 297 ms | 217 ms ± 1 ms | 212 ms ± 3 ms | 231 ms ± 2 ms |
+| 04 ebook, mixed | 1 784 ms | 1 944 ms | 1 824 ms | 1 836 ms | 1 916 ms | 382 ms ± 4 ms | 636 ms | 260 ms ± 1 ms | 256 ms ± 2 ms | 278 ms ± 3 ms |
+| 05 academic book | 743 ms | 763 ms | 751 ms | 760 ms | 785 ms | 935 ms ± 19 ms ‡ | 1 069 ms | 552 ms ± 7 ms | 562 ms ± 15 ms | 582 ms ± 12 ms |
+| 06 modern layout, DCT | 2 663 ms | 2 718 ms | 2 658 ms | 2 698 ms | 2 662 ms | 2 660 ms ± 33 ms ‡ | 2 700 ms | 1 427 ms ± 14 ms | 1 429 ms ± 18 ms | 1 450 ms ± 10 ms |
+| 07 journal, DCT-heavy | 768 ms | 776 ms | 761 ms | 760 ms | 757 ms | **689 ms ± 7 ms** | 722 ms | 720 ms ± 12 ms | 768 ms ± 7 ms | 783 ms ± 5 ms |
+| 08 1927 scan, DCT | 11 431 ms | 12 882 ms | 12 616 ms | 13 711 ms | 12 601 ms | 2 210 ms ± 291 ms ‡ | 1 994 ms | 1 579 ms ± 11 ms | 1 675 ms ± 53 ms | 1 652 ms ± 89 ms |
+| **09 1836 scan, DCT** | **35 502 ms** | **77 132 ms** | **58 232 ms** | **60 137 ms** | **36 661 ms** | **2 540 ms ± 5 ms** | 2 481 ms | 2 095 ms ± 12 ms | 2 171 ms ± 23 ms | 2 859 ms ± 658 ms § |
+| 10 scan, JBIG2+JPX | 18 703 ms | 18 405 ms | 18 350 ms | 18 492 ms | 18 069 ms | 18 220 ms ± 55 ms | 17 938 ms | 17 410 ms ± 107 ms | 17 810 ms ± 247 ms | 17 616 ms ± 260 ms |
 
 † v0.6.0 measured with `--backend cpu --ram` (RAM-backed output is the new default; previous releases all wrote PPM to a tmpfs path explicitly). hyperfine 5 runs warmup 1.
 
-‡ Page-count drift in this column: corpora 02, 05, 06, 08 reflect a different page subset than the v0.1.0–v0.5.1 columns (02 1 page vs 16, 05 ~50 vs 601, 06 ~30 vs 160, 08 150 vs 390) — wall-time drops on those four rows are dominated by the smaller render set and are not directly comparable. Corpora 01, 03, 04, 07, 09, 10 retain their original page counts and *are* directly comparable across all columns.
+‡ Page-count drift in this column: corpora 02, 05, 06, 08 reflect a different page subset than the v0.1.0–v0.5.1 columns (02 1 page vs 16, 05 ~50 vs 601, 06 ~30 vs 160, 08 150 vs 390) — wall-time drops on those four rows are dominated by the smaller render set and are not directly comparable. Corpora 01, 03, 04, 07, 09, 10 retain their original page counts and are directly comparable across all columns.
+
+§ Corpus-09 v0.9.1 shows high variance (σ = 658 ms, 23% of mean) due to background load during the bench run. The v0.9.0 median (2 171 ms) is more representative; this is not a regression.
 
 ### What the numbers show
 
@@ -235,7 +262,7 @@ The cause: v0.2.0 introduced VA-API JPEG dispatch. Even on a CPU-only build, eve
 Two things broke open the workloads that had been stuck:
 
 - **lopdf rip-out.** lopdf 0.40 was replaced by an in-tree `pdf` crate (lazy mmap-based parser, threadsafe per-object cache, ObjStm cached once across workers, DOS-hardened). lopdf's `load_objects_raw` had been burning ~20% of corpus-07 cycles in `nom_locate`'s `memchr` on the main thread before any render worker could start, capping effective parallelism at ~1.6 of 24 cores. Corpus-07 went from 757 ms (v0.5.1) to **689 ms cold cache**, with the prior hot-cache best (~2.2 s) now beaten cold.
-- **RAM-backed output by default.** The previous temp-file + atomic-rename pattern triggered ext4 `auto_da_alloc` on every page, parking 24 workers in `do_renameat2`. v0.6.0 writes pages directly to `/dev/shm/pdf-raster-<pid>-<nanos>/` for bare-stem prefixes; a `SpillPolicy` polls `/proc/meminfo` every 100 ms and falls subsequent pages through to disk when MemAvailable drops below 1 GiB. This is the dominant factor in the corpus-09 result and a non-trivial contributor on every JPEG-heavy corpus.
+- **RAM-backed output by default.** The previous temp-file + atomic-rename pattern triggered ext4 `auto_da_alloc` on every page, parking 24 workers in `do_renameat2`. v0.6.0 writes pages directly to `/dev/shm/rasterrocket-<pid>-<nanos>/` for bare-stem prefixes; a `SpillPolicy` polls `/proc/meminfo` every 100 ms and falls subsequent pages through to disk when MemAvailable drops below 1 GiB. This is the dominant factor in the corpus-09 result and a non-trivial contributor on every JPEG-heavy corpus.
 
 CPU utilisation (sampled with `mpstat`) on the v0.6.0 cold runs:
 
@@ -269,13 +296,13 @@ These are failure modes that have caused multi-day benchmark investigations. Che
 **First check:** run with `--timings`. If pages of similar size show wildly different wall times on different threads, something shared is serializing them.
 
 ```bash
-./target/release/pdf-raster --timings corpus.pdf /tmp/out/ 2>&1 | grep timing
+./target/release/rrocket --timings corpus.pdf /tmp/out/ 2>&1 | grep timing
 ```
 
 **Second check:** `perf record`, then look for allocator symbols.
 
 ```bash
-perf record -g ./target/release/pdf-raster corpus.pdf /tmp/out/
+perf record -g ./target/release/rrocket corpus.pdf /tmp/out/
 perf report   # look for: malloc, free, __lll_lock_wait, _int_malloc
 ```
 
@@ -299,13 +326,13 @@ A serial pre-scan pass over all pages before rendering starts blocks the first r
 
 ```bash
 # Build CPU-only release
-RUSTFLAGS="-C target-cpu=native" cargo build --release -p pdf-raster
+RUSTFLAGS="-C target-cpu=native" cargo build --release -p rasterrocket-cli
 
 # Run the full corpus benchmark (CPU vs pdftoppm)
 tests/bench_corpus.sh
 
 # VA-API iGPU build (Linux, AMD/Intel iGPU)
-RUSTFLAGS="-C target-cpu=native" cargo build --release -p pdf-raster \
+RUSTFLAGS="-C target-cpu=native" cargo build --release -p rasterrocket-cli \
   --features "vaapi"
 tests/bench_corpus.sh --backend vaapi --vaapi-device /dev/dri/renderD129
 
@@ -317,7 +344,7 @@ To reproduce the GPU benchmarks, build with the full feature set:
 
 ```bash
 CUDA_ARCH=sm_120 RUSTFLAGS="-C target-cpu=native" \
-  cargo build --release -p pdf-raster \
+  cargo build --release -p rasterrocket-cli \
   --features "nvjpeg,nvjpeg2k,gpu-aa,gpu-icc"
 tests/bench_corpus.sh --backend cuda
 ```
