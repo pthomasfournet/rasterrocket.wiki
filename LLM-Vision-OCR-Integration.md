@@ -8,17 +8,17 @@ For local, offline OCR without network calls or per-page costs, see [OCR Integra
 
 ## When to use cloud vs local OCR
 
-| | Local (Tesseract / ocrs) | Google Cloud Vision | GPT-5 |
-|---|---|---|---|
-| **Latency** | < 1 s/page | 200–500 ms/page (network) | 1–5 s/page (network) |
-| **Cost** | Free (compute only) | ~$1.50 / 1000 pages | ~$10–50 / 1000 pages (token-based) |
-| **Privacy** | Document stays on-machine | Bytes sent to Google | Bytes sent to OpenAI |
-| **Bounding boxes** | Yes (Tesseract) / No (ocrs) | Yes — word/line/block/paragraph | No — text dump only |
-| **Layout preservation** | Partial | Excellent | Good (reasoning-based) |
-| **Handwriting** | Poor–Fair | Good | Excellent |
-| **Complex / ambiguous content** | Literal OCR only | Literal OCR only | Can reason about context |
-| **Rate limits** | None | 1800 req/min (default) | Much lower |
-| **Best for** | High-throughput batch, air-gapped | Structured docs needing layout | Ambiguous content, handwriting |
+| | Local (Tesseract / ocrs) | Google Cloud Vision | GPT-5 | Mistral |
+|---|---|---|---|---|
+| **Latency** | < 1 s/page | 200–500 ms/page (network) | 1–5 s/page (network) | 2–4 s/page (vision); ~0.5 s/page (OCR 3) |
+| **Cost** | Free (compute only) | ~$1.50 / 1000 pages | ~$2–4 / 1000 pages (token-based, varies by page complexity) | $2.00 / 1000 pages (OCR 3); $0.50/M input tokens (Large 3) |
+| **Privacy** | Document stays on-machine | Bytes sent to Google | Bytes sent to OpenAI | Bytes sent to Mistral; self-host option via vLLM |
+| **Bounding boxes** | Yes (Tesseract) / No (ocrs) | Yes — word/line/block/paragraph | No — text dump only | OCR 3: yes (bbox per word); Large 3: no |
+| **Layout preservation** | Partial | Excellent | Good (reasoning-based) | OCR 3: Excellent; Large 3: Good |
+| **Handwriting** | Poor–Fair | Good | Excellent | OCR 3: Excellent (88.9%) |
+| **Complex / ambiguous content** | Literal OCR only | Literal OCR only | Can reason about context | Large 3: Can reason about context |
+| **Rate limits** | None | 1800 req/min (default) | Much lower | Tier-based; check Mistral AI Studio |
+| **Best for** | High-throughput batch, air-gapped | Structured docs needing layout | Ambiguous content, handwriting | Budget batch OCR (OCR 3); or self-hosted via vLLM |
 
 > **Privacy note:** When using cloud APIs, document bytes leave your machine and are processed on third-party servers. Review your data processing agreements before sending sensitive content.
 
@@ -227,7 +227,7 @@ def ocr_pdf_cloud(pages):
 - You need answers to questions about the document, not just transcription
 - Accuracy on a few pages matters more than cost or throughput
 
-**Do not use GPT-5 for high-throughput batch OCR** — latency (1–5 s/page) and cost (5–10× Cloud Vision) make it unsuitable.
+**Do not use GPT-5 for high-throughput batch OCR** — latency (1–5 s/page) and higher cost make it unsuitable for large batches.
 
 ### What you get
 
@@ -344,3 +344,161 @@ def ocr_page_gpt(pixels: bytes, width: int, height: int) -> str:
 ```
 
 > **Rate limits:** GPT-5 has significantly lower rate limits than Cloud Vision. For batches larger than a few dozen pages, add exponential backoff and respect `Retry-After` headers. Consider Cloud Vision instead for large-volume work.
+
+---
+
+## Mistral (Large 3 / OCR 3)
+
+Mistral offers two distinct paths for PDF OCR pipelines:
+
+- **Mistral OCR 3** — a dedicated document OCR API, optimised for speed and accuracy on scanned documents, tables, and handwriting. Returns bounding boxes. $2.00/1000 pages standard; $1.00/1000 pages via Batch API.
+- **Mistral Large 3** (`mistral-large-2512`) — general-purpose vision model for mixed reasoning + OCR tasks. Same use case as GPT-5 but cheaper per token.
+
+Both use the same OpenAI-compatible endpoint, so the code is nearly identical to the GPT-5 examples above.
+
+### Mistral OCR 3 — when to use
+
+- High-volume batch OCR where cost and speed matter
+- Scanned documents with degraded quality
+- Tables, forms, and handwriting (88.9% handwriting accuracy)
+- You need bounding boxes without Cloud Vision's price
+
+### Mistral Large 3 — when to use
+
+- Mixed tasks: transcribe text AND reason about content
+- Drop-in alternative to GPT-5 at lower cost
+- Self-hosted option needed (use Pixtral 12B via vLLM instead — see below)
+
+### Setup
+
+```bash
+export MISTRAL_API_KEY=...
+```
+
+```toml
+# Cargo.toml — same base deps as Cloud Vision / GPT-5 sections
+[dependencies]
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+base64 = "0.22"
+```
+
+### Rust example — Mistral OCR 3
+
+```rust
+use pdf_raster::{RasterOptions, raster_pdf};
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let api_key = std::env::var("MISTRAL_API_KEY")?;
+    let client = reqwest::Client::new();
+
+    let opts = RasterOptions { dpi: 300.0, first_page: 1, last_page: u32::MAX, deskew: false, pages: None };
+
+    for (page_num, result) in raster_pdf(Path::new("scan.pdf"), &opts) {
+        let page = result?;
+        let b64 = page_to_base64_jpeg(&page, 85)?;
+
+        let body = serde_json::json!({
+            "model": "mistral-ocr-latest",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:image/jpeg;base64,{b64}")
+                        }
+                    }
+                ]
+            }]
+        });
+
+        let resp = client
+            .post("https://api.mistral.ai/v1/chat/completions")
+            .bearer_auth(&api_key)
+            .json(&body)
+            .send()
+            .await?
+            .json::<serde_json::Value>()
+            .await?;
+
+        let text = resp["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("");
+        println!("=== Page {page_num} ===\n{text}\n");
+    }
+    Ok(())
+}
+```
+
+### Rust example — Mistral Large 3 (vision + reasoning)
+
+```rust
+// Same structure as OCR 3 above — only the model name and prompt change.
+let body = serde_json::json!({
+    "model": "mistral-large-2512",
+    "messages": [{
+        "role": "user",
+        "content": [
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": format!("data:image/jpeg;base64,{b64}")
+                }
+            },
+            {
+                "type": "text",
+                "text": "Transcribe all text in this document image exactly as it appears."
+            }
+        ]
+    }],
+    "max_tokens": 4096
+});
+```
+
+### Python example
+
+```python
+import base64, io
+from mistralai import Mistral
+from PIL import Image
+
+client = Mistral(api_key=os.environ["MISTRAL_API_KEY"])
+
+def ocr_page_mistral(pixels: bytes, width: int, height: int, model: str = "mistral-ocr-latest") -> str:
+    img = Image.frombytes("L", (width, height), pixels)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    b64 = base64.b64encode(buf.getvalue()).decode()
+
+    response = client.chat.complete(
+        model=model,
+        messages=[{
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                {"type": "text", "text": "Transcribe all text in this document image exactly as it appears."}
+            ]
+        }]
+    )
+    return response.choices[0].message.content
+```
+
+### Self-hosted via vLLM (Pixtral 12B)
+
+Pixtral 12B is open-weight (Apache 2.0) and runs locally via vLLM — no API key, no per-page cost.
+
+```bash
+pip install vllm
+# Requires HuggingFace token for model download
+huggingface-cli login
+vllm serve mistralai/Pixtral-12B-2409 --tokenizer_mode mistral --config_format mistral --load_format mistral
+```
+
+Once running, point the Rust or Python examples at `http://localhost:8000/v1/chat/completions` with `bearer_auth("token")` and model `"mistralai/Pixtral-12B-2409"`. No other code changes needed.
+
+> **Note:** Pixtral 12B requires ~24 GB VRAM. Pixtral Large (124B) requires multi-GPU. For CPU-only inference, use Tesseract or ocrs instead — see [OCR Integration](OCR-Integration).
