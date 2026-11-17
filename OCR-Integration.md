@@ -1,309 +1,383 @@
 # OCR Integration
 
-rasterrocket outputs 8-bit greyscale pixel buffers (`RenderedPage`) ready for direct consumption by any OCR engine. This page documents the optimal integration pattern for two Rust-native, offline engines: **Tesseract** (via `leptess`) and **ocrs**.
+rasterrocket renders each page to an 8-bit grayscale buffer (`RenderedPage`)
+that an OCR engine can take without an intermediate image file. This page
+covers two local engines, **Tesseract** (through the `leptess` crate) and
+**ocrs**, and the scan-preparation steps rasterrocket provides. Cloud and
+LLM-based OCR is on [LLM Vision OCR Integration](LLM-Vision-OCR-Integration).
 
-For cloud vision APIs (Google Cloud Vision, GPT-5), see [LLM Vision OCR Integration](LLM-Vision-OCR-Integration).
+Every Rust sample on this page was compile-checked (`cargo check`, 2026-11-17)
+against rasterrocket master at v2.4.0 with `leptess` 0.14.0, `ocrs` 0.14.0,
+`rten` 0.28.0 and `anyhow` 1; none was run against real model data on that
+date.
 
 ---
+
+## The page buffer
+
+- `page.pixels.as_u8()` is the gray buffer: `page.width * page.height`
+  bytes, top-to-bottom, one byte a pixel, no row padding (stride == width).
+  It is `None` only for 16-bit renders (`RasterOptions::depth`).
+- `page.dpi` is pixels per physical inch, `/UserUnit` included. Give it to
+  the engine: Tesseract assumes 70 dpi without it. (`effective_dpi` was
+  removed in v2.0.0; `dpi` is the value it used to hold.)
+- `page.diagnostics` tells pages apart: `has_visible_text()` is false for a
+  scan whose only text is an invisible OCR layer, `has_images` and
+  `has_vector_text` route pages, and `suggested_dpi(min, max)` gives the
+  native resolution of a scan's images. See the
+  [API reference](https://github.com/pthomasfournet/rasterrocket/blob/master/docs/api-reference.md#pagediagnostics).
+
+300 dpi is the usual resolution for OCR of scans; 150–200 dpi is enough for
+born-digital pages. The
+[Getting Started DPI table](https://github.com/pthomasfournet/rasterrocket/blob/master/docs/getting-started.md#dpi-guidelines)
+has the details.
 
 ## Quick comparison
 
 | | Tesseract (`leptess`) | ocrs |
 |---|---|---|
-| **Accuracy** | Excellent — best on clean documents, wide language support | Good — strong on printed English, weaker on complex scripts |
-| **System deps** | Requires `libtesseract` + language data files installed | Pure Rust — no system deps, WASM-compatible |
-| **Zero-copy ingestion** | Yes — `set_image_from_mem` aliases your buffer | Near-zero — one `u8→f32` normalisation pass, no extra copies |
-| **Threading model** | One `TessApi` per thread (not `Send`) | Single `Arc<OcrEngine>` shared across threads (`Send + Sync`) |
-| **DPI required** | Yes — pass `page.effective_dpi` or accuracy degrades | No — character size inferred from pixel dimensions |
-
----
-
-## DPI guidance
-
-`RenderedPage` carries two DPI fields:
-
-- `dpi` — the render resolution you passed in `RasterOptions`
-- `effective_dpi` — `dpi × UserUnit`, accounting for PDF `UserUnit` scaling
-
-**Always pass `effective_dpi` to downstream consumers.** For the vast majority of PDFs `UserUnit` is 1.0 and both fields are equal, but when they differ, using `dpi` instead of `effective_dpi` misreports the resolution and degrades OCR accuracy.
-
-Recommended render DPI for OCR: **300**. Character x-height should be 20–30 px at that resolution. 150 DPI is acceptable for large-print documents; below 150 DPI accuracy drops sharply.
+| System dependencies | `libtesseract` and `libleptonica` (development packages to build) and language data | None; pure Rust (`rten` runtime), models downloaded separately |
+| Taking the page | `set_image` on the raw gray buffer (1 byte a pixel, `width` bytes a row) | `ImageSource::from_bytes` view over the gray buffer; `prepare_input` makes a normalised `f32` copy |
+| Threads | `TessApi` is `Send` but not `Sync`: one engine per worker thread | `OcrEngine` is shared across threads behind an `Arc` |
+| Resolution | Needs `page.dpi` (`set_source_resolution`) | Not used |
+| Word boxes | Yes (hOCR, TSV, ALTO, component boxes) | Word and line rectangles from `detect_words` / `find_text_lines` |
 
 ---
 
 ## Tesseract via `leptess`
 
-### Add the dependency
-
 ```toml
-# Cargo.toml
 [dependencies]
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
 leptess = "0.14"
+anyhow = "1"
 ```
-
-Requires `libtesseract-dev` and at least one language data package installed on the system:
 
 ```bash
 # Debian / Ubuntu
-sudo apt install libtesseract-dev tesseract-ocr-eng
-
+sudo apt install libtesseract-dev libleptonica-dev tesseract-ocr-eng
 # macOS
-brew install tesseract
+brew install tesseract leptonica
 ```
 
-### The footgun to avoid
+Create the engine once and reuse it: initialisation loads the language model
+from disk, which costs far more than recognising a page. Do not create one per
+page.
 
-The `tesseract` 0.15.x crate's convenience function creates a **new `TessBaseAPI` instance per call**:
+`LepTess::set_image_from_mem` is not the call for a rendered page: it hands the
+bytes to Leptonica's file reader, so it expects an encoded image file (PNG,
+TIFF, …), not raw pixels. The raw buffer goes to Tesseract's `SetImage`
+through `TessApi::raw` (`tesseract-plumbing`'s `TessBaseApi::set_image`), with
+no encoding step.
 
-```rust
-// ❌ DO NOT USE IN A PIPELINE — ~100 ms init overhead per page
-let text = tesseract::ocr_from_frame(&page.pixels, ...)?;
-```
-
-Instance initialisation loads model weights from disk on every call. At 100 ms per page, a 1000-page document wastes ~100 seconds just on reinitialisation.
-
-### Correct pattern — single-threaded
-
-Create one `TessApi` and reuse it across all pages:
+### One thread
 
 ```rust
-use leptess::{LepTess, Variable};
-use rasterrocket::{RasterOptions, raster_pdf};
 use std::path::Path;
+use leptess::tesseract::TessApi;
+use rasterrocket::{RasterOptions, raster_pdf};
 
-fn ocr_pdf(path: &Path, dpi: f32) -> anyhow::Result<Vec<String>> {
-    // Create once. Model weights loaded here, not per page.
-    let mut api = LepTess::new(None, "eng")?;
+fn ocr_pdf(path: &Path) -> anyhow::Result<Vec<String>> {
+    // One engine for the whole document: model data is loaded here, once.
+    let mut api = TessApi::new(None, "eng")?;
 
-    let opts = RasterOptions { dpi, first_page: 1, last_page: u32::MAX, deskew: false, pages: None };
-    let mut results = Vec::new();
+    let opts = RasterOptions::new(300.0);
+    let mut texts = Vec::new();
 
     for (_page_num, result) in raster_pdf(path, &opts) {
         let page = result?;
+        let gray = page.pixels.as_u8().expect("8-bit gray page");
+        let (w, h) = (i32::try_from(page.width)?, i32::try_from(page.height)?);
 
-        // Set DPI once (or per page if your PDF has variable UserUnit).
-        // effective_dpi accounts for UserUnit scaling — always use it.
-        api.set_source_resolution(page.effective_dpi as i32);
+        // Raw 8-bit gray: 1 byte per pixel, `width` bytes per row.
+        api.raw
+            .set_image(gray, w, h, 1, w)
+            .map_err(|e| anyhow::anyhow!("set_image: {e:?}"))?;
+        // Pixels per physical inch, /UserUnit included.
+        api.set_source_resolution(page.dpi.round() as i32);
 
-        // Zero-copy: set_image_from_mem aliases page.pixels — no copy.
-        // page.pixels must stay alive until get_utf8_text() returns.
-        api.set_image_from_mem(&page.pixels)?;
-        api.set_variable(Variable::TesseditCreateBoxfile, "0")?;
-
-        results.push(api.get_utf8_text()?);
+        texts.push(api.get_utf8_text()?);
     }
-
-    Ok(results)
+    Ok(texts)
 }
 ```
 
-### Correct pattern — multi-threaded
+### Several threads
 
-`leptess::LepTess` is not `Send`. Spawn one thread per worker, each with its own instance. Feed pages via `render_channel`:
+`render_channel` renders pages on a background thread into a bounded
+channel; each worker owns its engine and takes pages from the shared
+receiver.
 
 ```rust
-use leptess::LepTess;
-use rasterrocket::{RasterOptions, render_channel};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use leptess::tesseract::TessApi;
+use rasterrocket::{RasterOptions, render_channel};
 
-fn ocr_pdf_parallel(path: &Path, dpi: f32, workers: usize) -> anyhow::Result<Vec<(u32, String)>> {
-    let opts = RasterOptions { dpi, first_page: 1, last_page: u32::MAX, deskew: false, pages: None };
+fn ocr_pdf_parallel(path: &Path, workers: usize) -> anyhow::Result<Vec<(u32, String)>> {
+    let opts = RasterOptions::new(300.0);
+    // The receiver is not Clone: the workers share it behind a mutex.
     let rx = Arc::new(Mutex::new(render_channel(path, &opts, workers * 2)));
+    let (tx_out, rx_out) = mpsc::channel();
 
-    let (tx_out, rx_out) = std::sync::mpsc::channel();
-
-    // Distribute work across N threads, each holding its own TessApi.
     let handles: Vec<_> = (0..workers)
         .map(|_| {
             let rx = Arc::clone(&rx);
             let tx_out = tx_out.clone();
-            thread::spawn(move || {
-                // Each thread creates its own instance — never shared.
-                let mut api = LepTess::new(None, "eng").expect("leptess init");
+            thread::spawn(move || -> anyhow::Result<()> {
+                // TessApi is Send but not Sync: one engine per worker.
+                let mut api = TessApi::new(None, "eng")?;
                 loop {
-                    let item = rx.lock().unwrap().recv();
+                    let item = rx.lock().expect("receiver lock").recv();
                     let Ok((page_num, result)) = item else { break };
                     let page = match result {
                         Ok(p) => p,
                         Err(e) => { eprintln!("page {page_num}: {e}"); continue; }
                     };
-                    api.set_source_resolution(page.effective_dpi as i32);
-                    api.set_image_from_mem(&page.pixels).expect("set_image");
-                    let text = api.get_utf8_text().unwrap_or_default();
-                    tx_out.send((page_num, text)).ok();
+                    let gray = page.pixels.as_u8().expect("8-bit gray page");
+                    let (w, h) = (i32::try_from(page.width)?, i32::try_from(page.height)?);
+                    api.raw
+                        .set_image(gray, w, h, 1, w)
+                        .map_err(|e| anyhow::anyhow!("set_image: {e:?}"))?;
+                    api.set_source_resolution(page.dpi.round() as i32);
+                    let _ = tx_out.send((page_num, api.get_utf8_text()?));
                 }
+                Ok(())
             })
         })
         .collect();
 
     drop(tx_out);
     let mut results: Vec<(u32, String)> = rx_out.iter().collect();
-    for h in handles { h.join().ok(); }
+    for h in handles {
+        h.join().expect("worker panicked")?;
+    }
     results.sort_by_key(|(n, _)| *n);
     Ok(results)
 }
 ```
 
-> **Note:** `render_channel` returns `std::sync::mpsc::Receiver`, which is not `Clone`. The example above wraps it in `Arc<Mutex<_>>` so multiple threads can drain the same channel. For higher throughput, `crossbeam-channel` eliminates the per-recv mutex.
+`render_channel` returns a `std::sync::mpsc::Receiver`, which is not `Clone`,
+hence the mutex; a multi-consumer channel such as `crossbeam-channel` avoids
+it. Run the receiving loop on ordinary threads, not inside a `rayon::scope`:
+the producer runs on rayon's global pool (see the crate documentation of
+`render_channel`).
+
+**Gray, not bilevel, for Tesseract.** Tesseract's LSTM recogniser reads gray
+levels; give it the gray page rather than a binarised one. For uneven
+backgrounds, Tesseract's own `thresholding_method` variable (`2` selects
+Sauvola in Tesseract 5) or rasterrocket's background normalisation below are
+the better tools.
 
 ---
 
 ## ocrs
 
-### Add the dependency
-
 ```toml
-# Cargo.toml
 [dependencies]
-ocrs = "0.7"
-rten = "0.13"        # ocrs runtime dependency
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
+ocrs = "0.14"
+rten = "0.28"
+anyhow = "1"
 ```
 
-Download model weights (run once):
+ocrs 0.14 loads its models in ONNX format by default (`text-detection.onnx`,
+`text-recognition.onnx`); the
+[ocrs README](https://github.com/robertknight/ocrs) describes how to download
+them. Build `ocrs` and the `rten` crates in release mode: debug builds are very
+slow.
 
-```bash
-# Detection model
-curl -L https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten -o text-detection.rten
-# Recognition model
-curl -L https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten -o text-recognition.rten
-```
-
-### The footgun to avoid
-
-Loading model weights inside the page loop is expensive (~seconds on first call):
+### One thread
 
 ```rust
-// ❌ DO NOT DO THIS — reloads models on every page
-for page in pages {
-    let engine = OcrEngine::new(OcrEngineParams { .. })?;  // expensive
-    engine.get_text(&input)?;
-}
-```
-
-### Correct pattern — shared engine
-
-`OcrEngine` is `Send + Sync`. Construct once, wrap in `Arc`, share across threads:
-
-```rust
-use ocrs::{OcrEngine, OcrEngineParams, ImageSource};
+use std::path::Path;
+use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use rasterrocket::{RasterOptions, raster_pdf};
 use rten::Model;
-use std::path::Path;
-use std::sync::Arc;
 
-fn ocr_pdf(path: &Path, dpi: f32) -> anyhow::Result<Vec<String>> {
-    // Load models once. This is the expensive step (~100s ms).
-    let detection_model = Model::load_file("text-detection.rten")?;
-    let recognition_model = Model::load_file("text-recognition.rten")?;
-
-    let engine = Arc::new(OcrEngine::new(OcrEngineParams {
-        detection_model: Some(detection_model),
-        recognition_model: Some(recognition_model),
+fn ocr_pdf(path: &Path) -> anyhow::Result<Vec<String>> {
+    // Load the models once; this is the expensive step.
+    let engine = OcrEngine::new(OcrEngineParams {
+        detection_model: Some(Model::load_file("text-detection.onnx")?),
+        recognition_model: Some(Model::load_file("text-recognition.onnx")?),
         ..Default::default()
-    })?);
+    })?;
 
-    let opts = RasterOptions { dpi, first_page: 1, last_page: u32::MAX, deskew: false, pages: None };
-    let mut results = Vec::new();
+    let opts = RasterOptions::new(300.0);
+    let mut texts = Vec::new();
 
     for (_page_num, result) in raster_pdf(path, &opts) {
         let page = result?;
-
-        // Zero allocation: from_bytes creates a tensor view over page.pixels.
-        // One f32 buffer is allocated inside prepare_input (u8→f32 normalisation).
-        let source = ImageSource::from_bytes(&page.pixels, (page.width, page.height))?;
+        let gray = page.pixels.as_u8().expect("8-bit gray page");
+        // A view over the gray samples (one channel); prepare_input makes
+        // the engine's normalised f32 copy.
+        let source = ImageSource::from_bytes(gray, (page.width, page.height))?;
         let input = engine.prepare_input(source)?;
-
-        let words = engine.detect_words(&input)?;
-        let lines = engine.find_text_lines(&input, &words);
-        let text_items = engine.recognize_text(&input, &lines)?;
-
-        let text = text_items
-            .iter()
-            .filter_map(|item| item.as_ref())
-            .map(|line| line.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        results.push(text);
+        texts.push(engine.get_text(&input)?);
     }
-
-    Ok(results)
+    Ok(texts)
 }
 ```
 
-### Multi-threaded pattern
+`get_text` runs `detect_words`, `find_text_lines` and `recognize_text` and
+joins the lines; call those three directly for word and line rectangles.
+
+### Several threads
 
 ```rust
-use ocrs::{OcrEngine, OcrEngineParams, ImageSource};
+use std::path::Path;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use rasterrocket::{RasterOptions, render_channel};
 use rten::Model;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::thread;
 
-fn ocr_pdf_parallel(path: &Path, dpi: f32, workers: usize) -> anyhow::Result<Vec<(u32, String)>> {
-    let detection_model = Model::load_file("text-detection.rten")?;
-    let recognition_model = Model::load_file("text-recognition.rten")?;
+fn ocr_pdf_parallel(path: &Path, workers: usize) -> anyhow::Result<Vec<(u32, String)>> {
+    // One engine, shared by every worker.
     let engine = Arc::new(OcrEngine::new(OcrEngineParams {
-        detection_model: Some(detection_model),
-        recognition_model: Some(recognition_model),
+        detection_model: Some(Model::load_file("text-detection.onnx")?),
+        recognition_model: Some(Model::load_file("text-recognition.onnx")?),
         ..Default::default()
     })?);
 
-    let opts = RasterOptions { dpi, first_page: 1, last_page: u32::MAX, deskew: false, pages: None };
+    let opts = RasterOptions::new(300.0);
     let rx = Arc::new(Mutex::new(render_channel(path, &opts, workers * 2)));
-    let (tx_out, rx_out) = std::sync::mpsc::channel();
+    let (tx_out, rx_out) = mpsc::channel();
 
     let handles: Vec<_> = (0..workers)
         .map(|_| {
             let engine = Arc::clone(&engine);
             let rx = Arc::clone(&rx);
             let tx_out = tx_out.clone();
-            thread::spawn(move || {
+            thread::spawn(move || -> anyhow::Result<()> {
                 loop {
-                    let item = rx.lock().unwrap().recv();
+                    let item = rx.lock().expect("receiver lock").recv();
                     let Ok((page_num, result)) = item else { break };
                     let page = match result {
                         Ok(p) => p,
                         Err(e) => { eprintln!("page {page_num}: {e}"); continue; }
                     };
-                    let source = ImageSource::from_bytes(
-                        &page.pixels, (page.width, page.height)
-                    ).expect("ImageSource");
-                    let input = engine.prepare_input(source).expect("prepare_input");
-                    let words = engine.detect_words(&input).expect("detect_words");
-                    let lines = engine.find_text_lines(&input, &words);
-                    let text_items = engine.recognize_text(&input, &lines).expect("recognize");
-                    let text = text_items.iter()
-                        .filter_map(|i| i.as_ref())
-                        .map(|line| line.to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    tx_out.send((page_num, text)).ok();
+                    let gray = page.pixels.as_u8().expect("8-bit gray page");
+                    let source = ImageSource::from_bytes(gray, (page.width, page.height))?;
+                    let input = engine.prepare_input(source)?;
+                    let _ = tx_out.send((page_num, engine.get_text(&input)?));
                 }
+                Ok(())
             })
         })
         .collect();
 
     drop(tx_out);
     let mut results: Vec<(u32, String)> = rx_out.iter().collect();
-    for h in handles { h.join().ok(); }
+    for h in handles {
+        h.join().expect("worker panicked")?;
+    }
     results.sort_by_key(|(n, _)| *n);
     Ok(results)
 }
 ```
 
-> **Note:** ocrs uses Rayon internally for detection and layout parallelism. Setting `workers` above the number of physical cores may cause over-subscription. Start with `workers = num_cpus::get() / 2` and tune from there.
+ocrs also parallelises internally with rayon, so more workers than cores
+oversubscribe the machine; start with a few and measure.
+
+---
+
+## Preparing scans
+
+These steps exist as library calls and as CLI flags. Each measures the page
+first and leaves it unchanged when the measurement declines, so born-digital
+pages pass through as rendered. The arithmetic is integer, so the output is
+the same on every platform.
+
+| Step | Library | CLI |
+|---|---|---|
+| Deskew (±6.75°, declines pages without a confident angle) | `RasterOptions::deskew`; the measured angle is `page.skew`; `rasterrocket::deskew::{detect, apply}` on a bitmap | `--deskew` (gray output) |
+| Border cleanup: whiten dark strips joined to the page edge | `rasterrocket_camera::find_border_junk`, `BorderMask::whiten` | `--clean-borders` |
+| Background normalisation: divide out uneven paper brightness | `measure_background`, `Background::normalize` | `--clean-background` |
+| Binarisation: fixed threshold or Sauvola | `binarize(view, Threshold::Fixed(t) \| Threshold::sauvola_at(dpi))` | `--mono --threshold fixed\|sauvola` |
+| Camera captures: crop, perspective rectify, spread split, dewarp (experimental) | `rasterrocket_camera::process` with `CameraOptions` | `--crop`, `--rectify`, `--split-spreads`, `--dewarp` |
+
+The CLI runs them in the order crop or rectify → split → dewarp → deskew →
+`--clean-borders` → `--clean-background` → `--invert` → threshold. A typical
+batch of unevenly lit flatbed scans, written as 1-bit output for archiving:
+
+```bash
+rrocket --deskew --clean-borders --clean-background --mono --threshold sauvola --tiff -r 300 scans.pdf out
+```
+
+`--mono --png` writes 1-bit PNG, and `--tiffcompression g4` compresses bilevel
+TIFF pages with CCITT G4. PNG and JPEG output record the render resolution.
+
+In the library, the camera crate (`rasterrocket-camera`, path
+`crates/camera` in the repository, no dependencies) works on any gray
+buffer:
+
+```toml
+[dependencies]
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
+rasterrocket-camera = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
+anyhow = "1"
+```
+
+```rust
+use std::path::Path;
+use rasterrocket::{RasterOptions, raster_pdf};
+use rasterrocket_camera::{
+    Detected, GrayView, Threshold, background_tile_px, binarize, find_border_junk,
+    measure_background,
+};
+
+fn prepare(path: &Path) -> anyhow::Result<()> {
+    let mut opts = RasterOptions::new(300.0);
+    opts.deskew = true; // pages without a confident angle stay as rendered
+
+    for (page_num, result) in raster_pdf(path, &opts) {
+        let page = result?;
+        let gray = page.pixels.as_u8().expect("8-bit gray page");
+        let (w, h) = (page.width as usize, page.height as usize);
+        let dpi = page.dpi.round() as u32;
+
+        // Uneven lighting: divide out the measured paper level.
+        let mut cleaned = match measure_background(GrayView::packed(gray, w, h), background_tile_px(dpi))? {
+            Detected::Found(bg) => bg.normalize(GrayView::packed(gray, w, h))?,
+            Detected::Declined(reason) => {
+                eprintln!("page {page_num}: background kept ({reason})");
+                rasterrocket_camera::GrayPage { width: w, height: h, data: gray.to_vec() }
+            }
+        };
+
+        // Dark scanner borders: whiten the regions joined to the edge.
+        if let Detected::Found(mask) = find_border_junk(cleaned.view())? {
+            mask.whiten(&mut cleaned)?;
+        }
+
+        // Bilevel copy (0 or 255) for a G4 TIFF or a bilevel-only engine.
+        let bilevel = binarize(cleaned.view(), Threshold::sauvola_at(dpi))?;
+        let _ = (page.skew, bilevel.data.len());
+    }
+    Ok(())
+}
+```
+
+Limits documented with these operations: background normalisation reads a
+light photograph as background and flattens its shading, so apply it to
+scans, not to pages with a text layer; Sauvola assumes dark ink on light
+paper (invert a reversed-out page first) and thresholds a halftoned photograph
+dot by dot; border cleanup leaves punch holes and soft gutter shadows; dewarp
+corrects vertical displacement only and has been validated on synthetic
+curls, not on real captures. Details:
+[CLI reference, Scans for OCR](https://github.com/pthomasfournet/rasterrocket/blob/master/docs/cli-reference.md#scans-for-ocr),
+[Camera-captured pages](https://github.com/pthomasfournet/rasterrocket/blob/master/docs/cli-reference.md#camera-captured-pages)
+and the [camera crate API](https://github.com/pthomasfournet/rasterrocket/blob/master/docs/api-reference.md#rasterrocket-camera-crate--camera-capture-page-cleanup).
 
 ---
 
 ## Choosing between Tesseract and ocrs
 
-| Situation | Recommendation |
-|-----------|---------------|
-| Need wide language support or high accuracy on degraded scans | Tesseract |
-| Deploying to a container or WASM with no system deps | ocrs |
-| Need word-level bounding boxes | Tesseract (`get_component_images`) |
-| Simplest possible Rust-only build | ocrs |
-| Mixed scripts (Arabic, CJK, RTL) | Tesseract |
+| Situation | Engine |
+|---|---|
+| Many languages and scripts, right-to-left and CJK text | Tesseract |
+| No system libraries (containers, WASM) | ocrs |
+| Word boxes and confidences in standard formats (hOCR, ALTO, TSV) | Tesseract |
+| A Rust-only build | ocrs |

@@ -1,144 +1,93 @@
 # LLM Vision OCR Integration
 
-rasterrocket outputs 8-bit greyscale pixel buffers (`RenderedPage`) that can be encoded and sent to cloud vision APIs. This page covers **Google Cloud Vision** and **OpenAI GPT-5** — the two most relevant cloud APIs for PDF OCR pipelines.
+rasterrocket renders pages; these services read them. This page shows how to
+send rendered pages to **Google Cloud Vision**, the **OpenAI** Responses API,
+**Mistral OCR**, and a self-hosted vision model behind vLLM. For local OCR
+without network calls see [OCR Integration](OCR-Integration).
 
-For local, offline OCR without network calls or per-page costs, see [OCR Integration](OCR-Integration).
+rasterrocket is not a client of any of these services: it performs no HTTP,
+authentication or batching. The service details below (endpoints, request
+fields, quotas) were checked against each provider's documentation on
+2026-11-17. Prices, model names and limits change; this page gives no prices.
+See each provider's pricing page.
 
----
-
-## When to use cloud vs local OCR
-
-| | Local (Tesseract / ocrs) | Google Cloud Vision | GPT-5 | Mistral |
-|---|---|---|---|---|
-| **Latency** | < 1 s/page | 200–500 ms/page (network) | 1–5 s/page (network) | 2–4 s/page (vision); ~0.5 s/page (OCR 3) |
-| **Cost** | Free (compute only) | ~$1.50 / 1000 pages | ~$2–4 / 1000 pages (token-based, varies by page complexity) | $2.00 / 1000 pages (OCR 3); $0.50/M input tokens (Large 3) |
-| **Privacy** | Document stays on-machine | Bytes sent to Google | Bytes sent to OpenAI | Bytes sent to Mistral; self-host option via vLLM |
-| **Bounding boxes** | Yes (Tesseract) / No (ocrs) | Yes — word/line/block/paragraph | No — text dump only | OCR 3: yes (bbox per word); Large 3: no |
-| **Layout preservation** | Partial | Excellent | Good (reasoning-based) | OCR 3: Excellent; Large 3: Good |
-| **Handwriting** | Poor–Fair | Good | Excellent | OCR 3: Excellent (88.9%) |
-| **Complex / ambiguous content** | Literal OCR only | Literal OCR only | Can reason about context | Large 3: Can reason about context |
-| **Rate limits** | None | 1800 req/min (default) | Much lower | Tier-based; check Mistral AI Studio |
-| **Best for** | High-throughput batch, air-gapped | Structured docs needing layout | Ambiguous content, handwriting | Budget batch OCR (OCR 3); or self-hosted via vLLM |
-
-> **Privacy note:** When using cloud APIs, document bytes leave your machine and are processed on third-party servers. Review your data processing agreements before sending sensitive content.
+> **Privacy.** A page sent to a cloud API leaves the machine and is processed
+> on the provider's servers. Check your data-processing terms before sending
+> confidential documents.
 
 ---
 
-## Shared encoding helper: `RenderedPage` → base64 JPEG
+## Encoding a page: `encode_for_gcv`
 
-Both cloud APIs accept base64-encoded image bytes. JPEG is preferred over PNG — smaller payload means lower latency. rasterrocket's `encode` crate does not produce JPEG; add the `image` crate for this step.
+`rasterrocket::encode_for_gcv(&page, &GcvBudget::default())` turns an 8-bit
+gray `RenderedPage` into a baseline grayscale JPEG (`GcvImage`: `jpeg` bytes,
+`quality`, `width`, `height`; `to_base64()` for inline use), with no image
+crate. It lowers the JPEG quality, and downscales only if it must, until the
+base64 form fits Cloud Vision's 10 MB request limit, and returns
+`GcvError::Unfittable` rather than an oversized payload. The same JPEG serves
+the other services below; their own size limits are on their documentation
+pages. `encode_for_gcv` refuses pages that are not `PixelFormat::Gray8`
+(`GcvError::NotGray`).
+
+Leave `RasterOptions::deskew` off for Cloud Vision, which deskews internally.
+
+The Rust samples on this page were compile-checked (`cargo check`, 2026-11-17)
+against rasterrocket master at v2.4.0 with:
 
 ```toml
-# Cargo.toml
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
-base64 = "0.22"
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
+anyhow = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+futures = "0.3"   # Cloud Vision sample only
 ```
 
-**Rust:**
+They were not run against the services. The Python samples were
+syntax-checked only. They read JPEG pages written by the CLI:
 
-```rust
-use image::{GrayImage, ImageEncoder};
-use image::codecs::jpeg::JpegEncoder;
-use rasterrocket::RenderedPage;
-
-/// Encode a greyscale RenderedPage to a base64 JPEG string.
-/// quality: 0–100; 85 is a good default for OCR (small payload, no perceptible loss).
-fn page_to_base64_jpeg(page: &RenderedPage, quality: u8) -> anyhow::Result<String> {
-    let img = GrayImage::from_raw(page.width, page.height, page.pixels.clone())
-        .ok_or_else(|| anyhow::anyhow!("invalid pixel buffer dimensions"))?;
-
-    let mut jpeg_buf = Vec::new();
-    let encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, quality);
-    encoder.encode(
-        img.as_raw(),
-        page.width,
-        page.height,
-        image::ColorType::L8,
-    )?;
-
-    Ok(base64::engine::general_purpose::STANDARD.encode(&jpeg_buf))
-}
+```bash
+mkdir -p out
+rrocket --gray --jpeg -r 300 scan.pdf ./out/page    # out/page-1.jpg, out/page-2.jpg, …
 ```
 
-**Python:**
-
-```python
-import base64
-import io
-from PIL import Image
-
-def page_to_base64_jpeg(pixels: bytes, width: int, height: int, quality: int = 85) -> str:
-    """Encode a greyscale pixel buffer to base64 JPEG."""
-    img = Image.frombytes("L", (width, height), pixels)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality)
-    return base64.b64encode(buf.getvalue()).decode()
-```
+(A path-like prefix such as `./out/page` writes where it says; a bare stem
+such as `out` writes to a temporary RAM directory that is removed on exit.
+`--jpegopt quality=N` sets the JPEG quality.)
 
 ---
 
 ## Google Cloud Vision
 
-### Pricing and limits (as of May 2026)
+`DOCUMENT_TEXT_DETECTION` returns the full text with its structure: blocks,
+paragraphs, words and symbols, each with a bounding box and a confidence.
 
-- **DOCUMENT_TEXT_DETECTION:** ~$1.50 / 1000 pages
-- **Default rate limit:** 1800 requests/min — parallelise freely up to this limit
-- Request a quota increase via the Google Cloud Console for large batches
-- Prices change — verify at https://cloud.google.com/vision/pricing
+Quotas from the [Cloud Vision quotas page](https://docs.cloud.google.com/vision/quotas)
+(checked 2026-11-17): 1 800 requests a minute by default, at most 16 images
+per `images:annotate` request, 20 MB per image file and 10 MB per JSON
+request; the last is the limit `GcvBudget::default()` encodes, since inline
+images travel as base64 inside the JSON. Pricing:
+[cloud.google.com/vision/pricing](https://cloud.google.com/vision/pricing).
 
-### What you get
-
-`DOCUMENT_TEXT_DETECTION` returns full structured output per page:
-- Paragraph, block, line, word, and symbol boundaries
-- Bounding boxes for every element
-- Per-symbol confidence scores
-- Language detection per block
-
-Use this when layout, reading order, or bounding-box coordinates matter downstream.
-
-### Setup
-
-```bash
-# Install Google Cloud SDK
-gcloud auth application-default login
-
-# Or set credentials directly
-export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
-```
-
-```toml
-# Cargo.toml
-[dependencies]
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
-tokio = { version = "1", features = ["full"] }
-serde_json = "1"
-futures = "0.3"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
-base64 = "0.22"
-```
-
-### Rust example — parallel batch
+### Rust
 
 ```rust
-use rasterrocket::{RasterOptions, render_channel};
 use std::path::Path;
+use rasterrocket::{GcvBudget, RasterOptions, encode_for_gcv, render_channel};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let api_key = std::env::var("GOOGLE_CLOUD_VISION_API_KEY")?;
     let client = reqwest::Client::new();
 
-    let opts = RasterOptions { dpi: 300.0, first_page: 1, last_page: u32::MAX, deskew: false, pages: None };
-    // Collect pages so we can spawn async tasks.
-    let pages: Vec<_> = render_channel(Path::new("scan.pdf"), &opts, 8)
-        .iter()
-        .collect();
+    let opts = RasterOptions::new(300.0); // deskew off: Cloud Vision deskews itself
+    let budget = GcvBudget::default();    // 10 MB of base64 per request
 
     let mut tasks = Vec::new();
-    for (page_num, result) in pages {
-        let page = result?;
-        let b64 = page_to_base64_jpeg(&page, 85)?;
+    // render_channel's Receiver is blocking: drain it outside the async tasks.
+    for (page_num, result) in render_channel(Path::new("scan.pdf"), &opts, 8) {
+        let b64 = encode_for_gcv(&result?, &budget)?.to_base64();
         let client = client.clone();
         let api_key = api_key.clone();
 
@@ -149,32 +98,28 @@ async fn main() -> anyhow::Result<()> {
                     "features": [{ "type": "DOCUMENT_TEXT_DETECTION" }]
                 }]
             });
-            let resp = client
-                .post(format!(
-                    "https://vision.googleapis.com/v1/images:annotate?key={api_key}"
-                ))
+            let resp: serde_json::Value = client
+                .post("https://vision.googleapis.com/v1/images:annotate")
+                .query(&[("key", api_key.as_str())])
                 .json(&body)
                 .send()
                 .await?
-                .json::<serde_json::Value>()
+                .error_for_status()?
+                .json()
                 .await?;
-
             let text = resp["responses"][0]["fullTextAnnotation"]["text"]
                 .as_str()
                 .unwrap_or("")
-                .to_string();
-
+                .to_owned();
             anyhow::Ok((page_num, text))
         }));
     }
 
-    let mut results: Vec<(u32, String)> = futures::future::join_all(tasks)
-        .await
-        .into_iter()
-        .filter_map(|r| r.ok()?.ok())
-        .collect();
+    let mut results = Vec::new();
+    for task in futures::future::join_all(tasks).await {
+        results.push(task??);
+    }
     results.sort_by_key(|(n, _)| *n);
-
     for (page_num, text) in &results {
         println!("=== Page {page_num} ===\n{text}\n");
     }
@@ -182,323 +127,250 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-> **Tip:** For very large documents, batch requests into groups of 16 (Cloud Vision API limit per `annotate` call) and use a semaphore to cap concurrent requests below the rate limit.
+The sample sends one request per page. For large batches, group up to 16
+images per request and cap the number of requests in flight (a
+`tokio::sync::Semaphore`) below the rate quota.
 
-### Python example
+### Python
 
 ```python
-import io, concurrent.futures
+import concurrent.futures
+import pathlib
+
 from google.cloud import vision
-from PIL import Image
 
-def ocr_page(client, pixels: bytes, width: int, height: int) -> str:
-    img = Image.frombytes("L", (width, height), pixels)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=85)
-
+def ocr_page(client: vision.ImageAnnotatorClient, path: pathlib.Path) -> str:
     response = client.document_text_detection(
-        image=vision.Image(content=buf.getvalue())
+        image=vision.Image(content=path.read_bytes())
     )
     return response.full_text_annotation.text
 
-def ocr_pdf_cloud(pages):
-    """pages: list of (page_num, pixels, width, height, effective_dpi)"""
+def ocr_pages(paths: list[pathlib.Path]) -> list[str]:
     client = vision.ImageAnnotatorClient()
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
-        futures = {
-            pool.submit(ocr_page, client, px, w, h): n
-            for n, px, w, h, _ in pages
-        }
-        results = {}
-        for fut in concurrent.futures.as_completed(futures):
-            page_num = futures[fut]
-            results[page_num] = fut.result()
-    return [results[n] for n in sorted(results)]
+        return list(pool.map(lambda p: ocr_page(client, p), paths))
+
+pages = sorted(pathlib.Path("out").glob("page-*.jpg"), key=lambda p: int(p.stem.split("-")[-1]))
+for path, text in zip(pages, ocr_pages(pages)):
+    print(f"=== {path.name} ===\n{text}\n")
 ```
+
+`google-cloud-vision` authenticates with Application Default Credentials
+(`gcloud auth application-default login`, or `GOOGLE_APPLICATION_CREDENTIALS`
+naming a service-account key).
 
 ---
 
-## GPT-5 (OpenAI vision)
+## OpenAI (Responses API)
 
-### When to use GPT-5 over Cloud Vision
+A vision-language model returns a transcription as text: no bounding boxes
+and no per-word confidences, and its output can depart from the page. Use it
+where context matters more than literal, positioned text; use Cloud Vision or
+a local engine where coordinates or exact transcription are needed.
 
-- Document content is ambiguous or requires contextual reasoning
-- Handwriting is the primary content
-- You need answers to questions about the document, not just transcription
-- Accuracy on a few pages matters more than cost or throughput
+Request format from OpenAI's
+[images and vision guide](https://developers.openai.com/api/docs/guides/images-vision)
+(checked 2026-11-17): `POST https://api.openai.com/v1/responses` with an
+`input` message whose content holds an `input_text` item and an
+`input_image` item; `image_url` takes a `data:image/jpeg;base64,…` URL;
+`detail` is `low`, `high`, `original` or `auto` (default), depending on the
+model. Choose a current vision-capable model from the
+[models page](https://developers.openai.com/api/docs/models); the samples read
+it from `OPENAI_MODEL` rather than naming one.
 
-**Do not use GPT-5 for high-throughput batch OCR** — latency (1–5 s/page) and higher cost make it unsuitable for large batches.
-
-### What you get
-
-GPT-5 returns a text completion — no bounding boxes, no confidence scores, no structured layout. If you need coordinates or word-level structure, use Cloud Vision instead.
-
-### Setup
-
-```bash
-export OPENAI_API_KEY=sk-...
-```
-
-```toml
-# Cargo.toml — same deps as Cloud Vision section above
-[dependencies]
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
-tokio = { version = "1", features = ["full"] }
-serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
-base64 = "0.22"
-```
-
-### Rust example
+### Rust
 
 ```rust
-use rasterrocket::{RasterOptions, raster_pdf};
 use std::path::Path;
+use rasterrocket::{GcvBudget, RasterOptions, encode_for_gcv, raster_pdf};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let api_key = std::env::var("OPENAI_API_KEY")?;
+    let model = std::env::var("OPENAI_MODEL")?; // a vision-capable model ID
     let client = reqwest::Client::new();
 
-    let opts = RasterOptions { dpi: 300.0, first_page: 1, last_page: u32::MAX, deskew: false, pages: None };
+    let opts = RasterOptions::new(300.0);
+    let budget = GcvBudget::default();
 
     for (page_num, result) in raster_pdf(Path::new("scan.pdf"), &opts) {
-        let page = result?;
-        let b64 = page_to_base64_jpeg(&page, 85)?;
-
+        let b64 = encode_for_gcv(&result?, &budget)?.to_base64();
         let body = serde_json::json!({
-            "model": "gpt-5",
-            "messages": [{
+            "model": model,
+            "input": [{
                 "role": "user",
                 "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": format!("data:image/jpeg;base64,{b64}"),
-                            "detail": "high"
-                        }
-                    },
-                    {
-                        "type": "text",
-                        "text": "Transcribe all text in this document image exactly as it appears."
-                    }
+                    { "type": "input_text",
+                      "text": "Transcribe all text in this document image exactly as it appears." },
+                    { "type": "input_image",
+                      "image_url": format!("data:image/jpeg;base64,{b64}"),
+                      "detail": "high" }
                 ]
-            }],
-            "max_tokens": 4096
+            }]
         });
-
-        let resp = client
-            .post("https://api.openai.com/v1/chat/completions")
+        let resp: serde_json::Value = client
+            .post("https://api.openai.com/v1/responses")
             .bearer_auth(&api_key)
             .json(&body)
             .send()
             .await?
-            .json::<serde_json::Value>()
+            .error_for_status()?
+            .json()
             .await?;
 
-        let text = resp["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("");
+        // The raw response lists `output` items; the SDKs' `output_text`
+        // joins their `output_text` parts.
+        let text: String = resp["output"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|item| item["content"].as_array().into_iter().flatten())
+            .filter(|part| part["type"] == "output_text")
+            .filter_map(|part| part["text"].as_str())
+            .collect();
         println!("=== Page {page_num} ===\n{text}\n");
     }
     Ok(())
 }
 ```
 
-### Python example
+### Python
 
 ```python
-import base64, io
+import base64
+import os
+import pathlib
+
 from openai import OpenAI
-from PIL import Image
 
-client = OpenAI()  # reads OPENAI_API_KEY from env
+client = OpenAI()  # reads OPENAI_API_KEY
+model = os.environ["OPENAI_MODEL"]  # a vision-capable model ID
 
-def ocr_page_gpt(pixels: bytes, width: int, height: int) -> str:
-    img = Image.frombytes("L", (width, height), pixels)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=85)
-    b64 = base64.b64encode(buf.getvalue()).decode()
-
-    response = client.chat.completions.create(
-        model="gpt-5",
-        messages=[{
+def ocr_page(path: pathlib.Path) -> str:
+    b64 = base64.b64encode(path.read_bytes()).decode()
+    response = client.responses.create(
+        model=model,
+        input=[{
             "role": "user",
             "content": [
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": f"data:image/jpeg;base64,{b64}",
-                        "detail": "high"
-                    }
-                },
-                {
-                    "type": "text",
-                    "text": "Transcribe all text in this document image exactly as it appears."
-                }
-            ]
+                {"type": "input_text",
+                 "text": "Transcribe all text in this document image exactly as it appears."},
+                {"type": "input_image",
+                 "image_url": f"data:image/jpeg;base64,{b64}",
+                 "detail": "high"},
+            ],
         }],
-        max_tokens=4096,
     )
-    return response.choices[0].message.content
+    return response.output_text
 ```
 
-> **Rate limits:** GPT-5 has significantly lower rate limits than Cloud Vision. For batches larger than a few dozen pages, add exponential backoff and respect `Retry-After` headers. Consider Cloud Vision instead for large-volume work.
+Respect the provider's rate limits: back off on HTTP 429 and honour
+`Retry-After`.
 
 ---
 
-## Mistral (Large 3 / OCR 3)
+## Mistral OCR
 
-Mistral offers two distinct paths for PDF OCR pipelines:
+Mistral's OCR service has its own endpoint, `POST https://api.mistral.ai/v1/ocr`
+(not the chat-completions endpoint), with the model `mistral-ocr-latest` and a
+`document` of type `image_url` (a URL or a base64 data URL) or
+`document_url` (a PDF). The response lists `pages`, each with its text as
+`markdown`. Checked against the
+[OCR API reference](https://docs.mistral.ai/api/endpoint/ocr) and the
+[OCR guide](https://docs.mistral.ai/capabilities/document_ai/basic_ocr/) on
+2026-11-17. Pricing: [mistral.ai/pricing](https://mistral.ai/pricing).
 
-- **Mistral OCR 3** — a dedicated document OCR API, optimised for speed and accuracy on scanned documents, tables, and handwriting. Returns bounding boxes. $2.00/1000 pages standard; $1.00/1000 pages via Batch API.
-- **Mistral Large 3** (`mistral-large-2512`) — general-purpose vision model for mixed reasoning + OCR tasks. Same use case as GPT-5 but cheaper per token.
-
-Both use the same OpenAI-compatible endpoint, so the code is nearly identical to the GPT-5 examples above.
-
-### Mistral OCR 3 — when to use
-
-- High-volume batch OCR where cost and speed matter
-- Scanned documents with degraded quality
-- Tables, forms, and handwriting (88.9% handwriting accuracy)
-- You need bounding boxes without Cloud Vision's price
-
-### Mistral Large 3 — when to use
-
-- Mixed tasks: transcribe text AND reason about content
-- Drop-in alternative to GPT-5 at lower cost
-- Self-hosted option needed (use Pixtral 12B via vLLM instead — see below)
-
-### Setup
-
-```bash
-export MISTRAL_API_KEY=...
-```
-
-```toml
-# Cargo.toml — same base deps as Cloud Vision / GPT-5 sections
-[dependencies]
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
-tokio = { version = "1", features = ["full"] }
-serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
-base64 = "0.22"
-```
-
-### Rust example — Mistral OCR 3
+### Rust
 
 ```rust
-use rasterrocket::{RasterOptions, raster_pdf};
 use std::path::Path;
+use rasterrocket::{GcvBudget, RasterOptions, encode_for_gcv, raster_pdf};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let api_key = std::env::var("MISTRAL_API_KEY")?;
     let client = reqwest::Client::new();
 
-    let opts = RasterOptions { dpi: 300.0, first_page: 1, last_page: u32::MAX, deskew: false, pages: None };
+    let opts = RasterOptions::new(300.0);
+    let budget = GcvBudget::default();
 
     for (page_num, result) in raster_pdf(Path::new("scan.pdf"), &opts) {
-        let page = result?;
-        let b64 = page_to_base64_jpeg(&page, 85)?;
-
+        let b64 = encode_for_gcv(&result?, &budget)?.to_base64();
         let body = serde_json::json!({
             "model": "mistral-ocr-latest",
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": format!("data:image/jpeg;base64,{b64}")
-                        }
-                    }
-                ]
-            }]
+            "document": {
+                "type": "image_url",
+                "image_url": format!("data:image/jpeg;base64,{b64}")
+            }
         });
-
-        let resp = client
-            .post("https://api.mistral.ai/v1/chat/completions")
+        let resp: serde_json::Value = client
+            .post("https://api.mistral.ai/v1/ocr")
             .bearer_auth(&api_key)
             .json(&body)
             .send()
             .await?
-            .json::<serde_json::Value>()
+            .error_for_status()?
+            .json()
             .await?;
 
-        let text = resp["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("");
+        // One entry in `pages` for an image; its text is Markdown.
+        let text = resp["pages"][0]["markdown"].as_str().unwrap_or("");
         println!("=== Page {page_num} ===\n{text}\n");
     }
     Ok(())
 }
 ```
 
-### Rust example — Mistral Large 3 (vision + reasoning)
-
-```rust
-// Same structure as OCR 3 above — only the model name and prompt change.
-let body = serde_json::json!({
-    "model": "mistral-large-2512",
-    "messages": [{
-        "role": "user",
-        "content": [
-            {
-                "type": "image_url",
-                "image_url": {
-                    "url": format!("data:image/jpeg;base64,{b64}")
-                }
-            },
-            {
-                "type": "text",
-                "text": "Transcribe all text in this document image exactly as it appears."
-            }
-        ]
-    }],
-    "max_tokens": 4096
-});
-```
-
-### Python example
+### Python
 
 ```python
-import base64, io
-from mistralai import Mistral
-from PIL import Image
+import base64
+import os
+import pathlib
+
+from mistralai.client import Mistral
 
 client = Mistral(api_key=os.environ["MISTRAL_API_KEY"])
 
-def ocr_page_mistral(pixels: bytes, width: int, height: int, model: str = "mistral-ocr-latest") -> str:
-    img = Image.frombytes("L", (width, height), pixels)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=85)
-    b64 = base64.b64encode(buf.getvalue()).decode()
-
-    response = client.chat.complete(
-        model=model,
-        messages=[{
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                {"type": "text", "text": "Transcribe all text in this document image exactly as it appears."}
-            ]
-        }]
+def ocr_page(path: pathlib.Path) -> str:
+    b64 = base64.b64encode(path.read_bytes()).decode()
+    response = client.ocr.process(
+        model="mistral-ocr-latest",
+        document={"type": "image_url", "image_url": f"data:image/jpeg;base64,{b64}"},
     )
-    return response.choices[0].message.content
+    return response.pages[0].markdown
 ```
 
-### Self-hosted via vLLM (Pixtral 12B)
+The Python SDK (`mistralai`) imports the client from `mistralai.client`, as
+in Mistral's current examples.
 
-Pixtral 12B is open-weight (Apache 2.0) and runs locally via vLLM — no API key, no per-page cost.
+---
+
+## Self-hosted: vLLM
+
+An open-weight vision model served by vLLM exposes an OpenAI-compatible
+chat-completions endpoint on the local machine; no page leaves it. Mistral's
+Pixtral 12B (`mistralai/Pixtral-12B-2409`, Apache 2.0) is one such model; its
+[model card](https://huggingface.co/mistralai/Pixtral-12B-2409) gives the
+command:
 
 ```bash
-pip install vllm
-# Requires HuggingFace token for model download
-huggingface-cli login
-vllm serve mistralai/Pixtral-12B-2409 --tokenizer_mode mistral --config_format mistral --load_format mistral
+vllm serve mistralai/Pixtral-12B-2409 --tokenizer_mode mistral --limit_mm_per_prompt 'image=4'
 ```
 
-Once running, point the Rust or Python examples at `http://localhost:8000/v1/chat/completions` with `bearer_auth("token")` and model `"mistralai/Pixtral-12B-2409"`. No other code changes needed.
+Requests go to `http://localhost:8000/v1/chat/completions` in the
+chat-completions format, an `image_url` content part holding
+`{"url": "data:image/jpeg;base64,…"}`. The GPU memory needed depends on the
+model and vLLM's settings; see the vLLM and model documentation. This path has
+not been tested with rasterrocket.
 
-> **Note:** Pixtral 12B requires ~24 GB VRAM. Pixtral Large (124B) requires multi-GPU. For CPU-only inference, use Tesseract or ocrs instead — see [OCR Integration](OCR-Integration).
+---
+
+## Choosing
+
+| | Local (Tesseract, ocrs) | Cloud Vision | OpenAI | Mistral OCR | Self-hosted (vLLM) |
+|---|---|---|---|---|---|
+| Pages leave the machine | No | Yes | Yes | Yes | No |
+| Word bounding boxes | Yes | Yes | No | See the provider's documentation | Depends on the model |
+| Output | Text, hOCR, ALTO, TSV (Tesseract) | Text with layout structure | Free text | Markdown per page | Free text |
+| Cost | Compute only | Per page; see pricing page | Per token; see pricing page | Per page; see pricing page | Compute only |

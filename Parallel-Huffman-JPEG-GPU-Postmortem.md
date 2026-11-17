@@ -1,5 +1,11 @@
 # Parallel Huffman JPEG Decode on GPU: A Post-Mortem
 
+> **The decoder described here was removed on 2026-11-15** (released in
+> v2.4.0). The body of this page is the post-mortem as written in May 2026;
+> its "Implementation" and "Status" sections describe code, a feature and an
+> environment variable that no longer exist. See the
+> [epilogue](#epilogue-removal-2026-11-15).
+
 We spent roughly two weeks implementing a custom parallel Huffman JPEG decoder that runs on both CUDA and Vulkan compute shaders. The short version: **it works, it's correct, and it mostly doesn't beat the CPU.** That was the expected outcome going in — and we did it anyway. This page is the story of why, what we learned, and what the numbers actually look like.
 
 ---
@@ -108,9 +114,9 @@ The dormant threshold (`u32::MAX`) stays dormant until we run a proper single-pa
 
 ---
 
-## Status
+## Status (May 2026, superseded by the epilogue)
 
-The parallel-Huffman path is **wired into production** and **dormant by default**. It runs on both CUDA and Vulkan. It produces byte-identical output to the CPU path. It is tested with an adversarial corpus. It is not automatically dispatched.
+The parallel-Huffman path was **wired into production** and **dormant by default**. It runs on both CUDA and Vulkan. It produces byte-identical output to the CPU path. It is tested with an adversarial corpus. It is not automatically dispatched.
 
 To enable it for a benchmark or experiment:
 
@@ -127,3 +133,30 @@ The source is in `crates/gpu/src/jpeg/` — `huffman.rs` (algorithm), `bitreader
 
 - Weißenberger, A. and Schmidt, B. (2018). *Massively Parallel Huffman Decoding on GPUs*. In Proceedings of the 47th International Conference on Parallel Processing (ICPP '18). ACM.
 - Wei, J. et al. (2024). *Massively Parallel JPEG Decoding on GPU*. Preprint.
+
+---
+
+## Epilogue: removal (2026-11-15)
+
+The whole GPU JPEG decoder was deleted on 2026-11-15 and the deletion shipped
+in v2.4.0: the parallel-Huffman entropy stage, the Blelloch scan, the GPU IDCT
+(CUDA and Slang kernels), the CPU pre-pass that fed them, their tests, the
+`gpu-jpeg-huffman` feature in every crate and the `rasterrocket_gpu::jpeg_decoder`
+module. `PDF_RASTER_HUFFMAN_THRESHOLD` is now ignored. Rendered output did not
+change, since the path was dormant.
+
+ROADMAP.md (Phase 8) records why it had no case to win. The CPU pre-pass
+already decoded every symbol of the scan to resolve the DC chain, and the CPU
+walked the stream again for the magnitude bits after the device returned, so
+the device stage replaced only table lookups between two sequential CPU
+walks. Whole-process it lost about 10× on gray scans (Vulkan, 20 pages at
+600 dpi: 2.2 s against 0.22 s for `--backend cpu`) and 1.6–8× on the A18 Pro.
+That settles the open question in "What the numbers mean for real
+workloads" above: no image size makes the dispatch worthwhile while the CPU
+still walks the stream itself.
+
+Master commit `10393d55` is the last with the complete decoder, converging on
+CUDA and Vulkan; the code can be read there. The other GPU paths this page
+compares against have changed too: nvJPEG is disabled (`u32::MAX` threshold),
+`auto` initialises no GPU, and nvJPEG2000 is dormant under `auto` since v2.4.0
+(see [Benchmarks](Benchmarks)).

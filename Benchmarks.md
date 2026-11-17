@@ -1,47 +1,142 @@
 # Benchmarks
 
-## Methodology
+Measured results for rasterrocket, with the date, version and hardware of
+each. The sections under **Current** come from the release notes in
+[ROADMAP.md](https://github.com/pthomasfournet/rasterrocket/blob/master/ROADMAP.md#release-history)
+for v2.2.0–v2.4.0 (November 2026). The sections under **Historical** were
+recorded from April to May 2026, for v0.1.0–v1.0.0; they have not been re-run,
+and several of the GPU paths they measure have since been disabled or removed.
+Read them as records of those versions, not as measurements of master.
 
-All benchmarks render all pages of each corpus PDF at **150 DPI** (the default) to PPM output, measuring wall-clock time with millisecond precision. Each tool is run sequentially (one PDF at a time, one tool at a time) to avoid contention. Output files are written to a tmpfs temporary directory and discarded. The input PDF is evicted from the OS page cache before each timed run via `posix_fadvise(FADV_DONTNEED)`, ensuring cold-cache reads that reflect real-world single-run usage.
+No benchmark was re-run for this revision of the page (2026-11-17).
 
-**Tool versions:**
+## Hardware
 
-| Tool | Version |
-|---|---|
-| rasterrocket | v1.0.0, built with `-C target-cpu=native` |
-| pdftoppm (Poppler) | 24.02.0 (Ryzen), 25.03.0 (Intel) |
+| Machine | CPU | GPU | Used for |
+|---|---|---|---|
+| Development box (Linux) | AMD Ryzen 9 9900X3D, Zen 5, AVX-512, 12 cores / 24 threads, 128 MB L3 (3D V-Cache) | NVIDIA RTX 5070 (Blackwell, `sm_120`); AMD Raphael integrated GPU (RADV, VA-API) | Every current result unless stated |
+| Intel test box (Linux) | Intel Core i7-8700K, Coffee Lake, AVX2, 6 cores / 12 threads, 12 MB L3 | NVIDIA RTX 2080 SUPER (Turing, `sm_75`), driver 570 | AVX2 results; GPU pages |
+| Mac | Apple A18 Pro, 8 GB | Its GPU, through MoltenVK | NEON tiers; GPU pages |
+| — | — | llvmpipe (Mesa's CPU Vulkan driver), on both Linux machines | GPU-page correctness |
+
+The README's
+[tested-hardware table](https://github.com/pthomasfournet/rasterrocket#tested-hardware)
+is the reference for what runs where. Other hardware, including M-series
+Macs, Intel GPUs, other NVIDIA cards and datacenter GPUs, is untested. On the
+RTX 2080 SUPER, CUDA runs only from a build with nvcc 12.4: a CUDA 13 build
+needs driver 580 or later.
+
+---
+
+# Current (November 2026)
+
+## Defaults: the CPU
+
+Every GPU path is opt-in; `--backend auto` (the default) initialises no
+Vulkan device, CUDA context, image cache or nvJPEG decoder. The reasons are
+measured:
+
+- **GPU start-up costs more than the GPU saves** on the documents measured.
+  Warm start-up (`startup_bench`, gpu crate, recorded for v2.2.0): CUDA
+  `cuInit` 7 ms, primary context 60 ms, PTX modules 0.2 ms (61 ms with a cold
+  JIT cache), first launch 6 ms, nvJPEG decoder 17 ms per thread, nvJPEG2000
+  decoder 0.25 ms (62 ms cold); Vulkan device 95–106 ms on the RTX 5070,
+  48–50 ms on RADV, 11–15 ms on the A18 Pro under MoltenVK. Before `auto`
+  stopped initialising a backend it cost 110–270 ms more than
+  `--backend cpu` on every one of 15 test documents except the JPEG 2000
+  scans (corpus-02, one page: 283 ms under the old `auto`, 11 ms now).
+- **nvJPEG** lost to the 24-thread CPU JPEG decoder; its threshold is
+  `u32::MAX`. VA-API JPEG decode shares that threshold, so it is dormant too.
+- **nvJPEG2000** is dormant under `auto` since v2.4.0 (RTX 5070, whole
+  process, `--gray`, cold decoder build included): on 24-page scan runs it won
+  some (Halbwachs pp. 1–24 at 360 dpi: 1141 ms CPU against 911–1115 ms) and
+  tied or lost others (qsj-1798 pp. 1–24: 1.04–1.13× the CPU time), and a
+  single page lost about 3× to the decoder's cold start. `--backend cuda`
+  still sends JPEG 2000 images of at least 2 097 152 px to the device;
+  `PDF_RASTER_JPX_THRESHOLD` overrides both.
+- **Removed GPU paths.** The device antialiased fill (removed in v2.3.0) lost
+  to the CPU at every size measured, and exact-area coverage left it nothing
+  to do. The GPU parallel-Huffman JPEG decoder (removed 2026-11-15, in v2.4.0)
+  lost about 10× whole-process on gray scans (Vulkan, 20 pages at 600 dpi:
+  2.2 s against 0.22 s for `--backend cpu`) and 1.6–8× on the A18 Pro; see the
+  [post-mortem](Parallel-Huffman-JPEG-GPU-Postmortem).
+
+What remains on the GPU, all opt-in: the ICC CMYK lookup table
+(`gpu-icc`, from 128 000 px, byte-identical to the CPU), the device image
+cache (`cache`), NPP deskew (`gpu-deskew`, under `--backend cuda`),
+nvJPEG2000 as above, and GPU pages.
+
+## GPU pages (`--gpu-pages`, Vulkan)
+
+`--gpu-pages` renders whole pages on a Vulkan device beside the CPU workers:
+exact-area coverage is computed on the device, and text, images, forms,
+annotation appearances, path clips and soft masks are drawn there, at 8 and 16
+bits. Output is byte-identical to `--backend cpu`: all 3 824 fixture pages
+render on the device. Transparency-group forms, blend modes other than Normal,
+patterns and shadings, Type 3 glyphs that run their CharProc, overprint, the
+wide working space and banded pages stay on the CPU. It is off by default.
+
+Star document (300 stars a page, 150 dpi), v2.4.0 release notes:
+
+| | RTX 5070 | RADV (iGPU) | A18 Pro |
+|---|---|---|---|
+| One page, one thread: CPU → GPU page | 24.8 → 4.8 ms | 24.8 → 11.0 ms | 21.6 → 11.8 ms |
+| Whole process, 40 pages, one thread: CPU / `--gpu-pages` | 1031 / 393 ms | 1031 / 544 ms | 1004 / 312 ms |
+| Whole process, 400 pages: CPU / one GPU page / two GPU pages in flight | 2926 / 2134 / 1702 ms (4 threads) | 2926 / 2463 / 1966 ms (4 threads) | 3955 / 3114 / 2614 ms (6 threads) |
+
+Beside all CPU workers the GPU page is level with the CPU on Linux at 24
+threads, or slower, and it loses on cheap pages such as plain text; this is
+why the default stays on the CPU. A 120-outline A1 page at 360 dpi renders in
+674 ms whole-process on the RTX 5070 and 2068 ms on RADV, against 3607 ms on
+the CPU.
+
+**Two machines, 2026-11-16.** 5 pages × 300 stars, 150 dpi, one thread:
+
+| | RTX 2080 SUPER + i7-8700K | RTX 5070 + Ryzen 9 9900X3D |
+|---|---|---|
+| GPU page, total | 10.46 ms | 5.39 ms |
+| CPU render | 38.7 ms | 27.1 ms |
+| Device raster | 0.67 ms (min 0.26) | 0.20 ms |
+
+This is not a card-to-card comparison. Most of a GPU page's time is the
+recording of its paint commands, which runs on the CPU, and the two host
+CPUs differ greatly (12 MB L3 against 128 MB of V-Cache, three CPU
+generations apart).
+
+## CPU rasteriser
+
+- **Exact-area antialiasing** (v2.3.0) replaced 4 × 4 supersampling. The
+  fill microbenchmark (`cargo run -p bench --bin bench --release`) went from
+  6.34 to 4.70 ms, and its gap to `vello_cpu` from 3.9× to 2.85×. Against
+  pdfium's corpus (260 scored pages) the median RMSE fell from 4.39 to 1.45.
+- **Large pages** (v2.3.0): a 44 × 120 in roll at 360 dpi (15 840 × 43 200
+  px, 2.05 GB) renders to TIFF in bands in 28 s with 428 MiB peak RSS, under
+  a 768 MiB memory ceiling that stops a one-band render.
+
+---
+
+# Historical (April–May 2026)
+
+## Methodology of the corpus runs
+
+These runs rendered every page of each corpus PDF at **150 DPI** to PPM and
+measured wall-clock time, one tool and one PDF at a time. The input was
+evicted from the page cache before each timed run
+(`posix_fadvise(FADV_DONTNEED)`). Tool versions: rasterrocket v1.0.0 (unless a
+table says otherwise), built with `-C target-cpu=native`; pdftoppm (Poppler)
+24.02.0 on the Ryzen machine and 25.03.0 on the Intel one. The scripts used
+were retired with the `pdf-raster` package name.
 
 **Corpus:** 10 real-world PDFs spanning the common workload categories. Files are not distributed with the repository (see `.gitignore`); the corpus used internally matches the 10 fixture files in `tests/fixtures/corpus-*.pdf`.
 
 | # | Document | File size | Pages | Character |
-|---|---|---|---|---|
-| 01 | Native text, small | 84 KB | 16 | Light text-only |
-| 02 | Native vector + text | 236 KB | 16 | Vector paths + text |
-| 03 | Native text, dense | 2.1 MB | 254 | Dense typeset layout |
-| 04 | Ebook, mixed | 16 MB | 358 | Mixed text + raster |
-| 05 | Academic book | 12 MB | 601 | Images + vector diagrams |
-| 06 | Modern layout, DCT | 88 MB | 160 | JPEG-heavy print layout |
-| 07 | Journal, DCT-heavy | 168 MB | 162 | Dense JPEG page images |
-| 08 | 1927 scan, DCT | 145 MB | 390 | Scanned pages, JPEG |
-| 09 | 1836 scan, DCT | 148 MB | 490 | Scanned pages, JPEG |
-| 10 | Scan, JBIG2+JPX | 50 MB | 576 | Scanned, JBIG2 + JPEG 2000 |
+|
 
----
+## CPU-only vs pdftoppm: Ryzen 9 9900X3D (AVX-512) and i7-8700K (AVX2), v1.0.0
 
-## CPU-only: Ryzen 9 9900X3D (AVX-512) vs Intel i7-8700K (AVX2)
-
-Both binaries built **without GPU features** (`--backend cpu`). This isolates the SIMD and interpreter work from GPU acceleration, and shows how the AVX-512 specialisation in the `raster` crate translates to real-world throughput.
-
-**Hardware:**
-
-| Machine | CPU | ISA | Cores | RAM | Storage |
-|---|---|---|---|---|---|
-| Ryzen bench | AMD Ryzen 9 9900X3D @ 4.4 GHz | x86-64 + AVX-512 | 12C/24T | 32 GB DDR5 | SATA SSD |
-| Intel bench | Intel Core i7-8700K @ 3.7 GHz | x86-64 + AVX2 | 6C/12T | 32 GB DDR4 | SATA SSD |
-
-**Reference:** `pdftoppm` (Poppler), CPU only, same machine as each rasterrocket run.
-
-### Results
+Both binaries built without GPU features (`--backend cpu`). pdftoppm ran on
+the same machine as each rasterrocket run. rasterrocket uses all cores;
+pdftoppm renders on one thread.
 
 | # | Document | Pages | rasterrocket (AVX-512) | pdftoppm | Speedup | rasterrocket (AVX2) | pdftoppm | Speedup |
 |---|---|---|---|---|---|---|---|---|
@@ -56,21 +151,21 @@ Both binaries built **without GPU features** (`--backend cpu`). This isolates th
 | 09 | 1836 scan, DCT | 490 | 15 772 ms | 339 646 ms | **21.5×** | 11 872 ms | 625 288 ms | **52.7×** |
 | 10 | Scan, JBIG2+JPX | 576 | 19 782 ms | 152 353 ms | **7.7×** | 55 349 ms | 309 050 ms | **5.6×** |
 
-### Notes
+- **01–02 (16 pages):** start-up and font initialisation dominate; on the
+  AVX2 machine rasterrocket was slower than pdftoppm (0.69–0.92×).
+- **08–09 (scans, progressive JPEG):** 390 and 490 independent JPEG decodes
+  spread over 24 or 12 threads against pdftoppm's single thread.
+- **10 (JBIG2 + JPEG 2000):** at that time JPEG 2000 was decoded by OpenJPEG;
+  since v1.4.1 it is decoded by a local fork of `hayro-jpeg2000`.
 
-- **Short PDFs (01–02):** Ryzen AVX-512 is 3–3.4× faster than pdftoppm. AVX2 Intel shows 0.69–0.92× — startup overhead and font subsystem init dominate sub-200ms workloads.
-- **Corpus 05 (Academic book, 8.3× / 3.9×):** Strong result on both machines. Dense embedded JPEG images (SOF0 baseline) where parallel Rayon IDCT dominates over pdftoppm's single-threaded decode.
-- **Corpus 07 (Journal DCT, 10.1× / 4.9×):** Dense JPEG pages decoded in parallel — 24 Rayon threads (Ryzen) / 12 threads (Intel) vs pdftoppm single-threaded.
-- **Scan-heavy (08–09):** The headline results. Intel AVX2 hits **42–53×** on scan corpora — 490 independent progressive JPEG page decodes across 12 threads vs pdftoppm's single-threaded path. Ryzen shows 22× because pdftoppm is faster on Ryzen (same-generation pdftoppm; Ryzen has fewer free threads relative to its clock speed advantage over the Intel box).
-- **Corpus 10 (JBIG2+JPX):** 7.7× Ryzen / 5.6× Intel — native JBIG2/JPEG2000 decoder vs Poppler's single-threaded path. Intel slower here because JBIG2 decode is more compute-bound and benefits less from the thread count advantage.
+Since v1.0.0 the renderer has changed in ways that affect these numbers in
+both directions (exact-area antialiasing, font substitution and shaping,
+colour management, a JPEG decoder fork with libjpeg-accurate IDCT); they have
+not been measured on this corpus since.
 
----
+## VA-API on the Ryzen 9 9900X3D's integrated GPU, May 2026
 
-## VA-API iGPU: Ryzen 9 9900X3D integrated Radeon (RDNA 2)
-
-The Ryzen 9 9900X3D includes an integrated Radeon GPU (raphael/mendocino RDNA 2) accessible via VA-API on `/dev/dri/renderD129`. This is a first functional test of the VA-API JPEG decode path against the CPU-only baseline on the same machine.
-
-**Build:** `--features rasterrocket/vaapi`, `--backend vaapi --vaapi-device /dev/dri/renderD129`
+Build `--features vaapi`, `--backend vaapi`.
 
 | # | Document | Pages | VA-API (iGPU) | CPU-only | vs CPU |
 |---|---|---|---|---|---|
@@ -85,21 +180,25 @@ The Ryzen 9 9900X3D includes an integrated Radeon GPU (raphael/mendocino RDNA 2)
 | 09 | 1836 scan, DCT | 490 | 17 278 ms | 41 694 ms | **2.41×** |
 | 10 | Scan, JBIG2+JPX | 576 | 20 899 ms | 21 235 ms | 1.02× |
 
-_All corpora: fresh uncontested cold-cache runs._
+Short documents paid VA-API context set-up; the others were within a few per
+cent of the CPU, since progressive JPEGs (SOF2) and JBIG2 / JPEG 2000 fall
+through to the CPU. The 2.41× on corpus 09 is not hardware decode, since
+every frame of that corpus is progressive; the original note attributed it to
+different thread scheduling in the CPU run of the VA-API-enabled binary.
+VA-API JPEG decode is now dormant (it shares nvJPEG's `u32::MAX` threshold),
+so `--backend vaapi` decodes JPEGs on the CPU.
 
-### Notes
+## GPU builds vs pdftoppm
 
-- **Short PDFs (01–02):** VA-API is significantly slower than CPU-only. Corpus-01 (473 ms vs 43 ms) shows the VA-API context init cost dominating completely — each page requires a fresh `VAContext` + `VASurface` allocation.
-- **Corpora 03–05 (~0.94–0.99×):** Near-parity. VA-API engages on embedded SOF0 baseline JPEG images but context creation overhead cancels the decode speedup.
-- **Corpora 06–08, 10 (~1.0×):** Essentially neutral. VA-API falls through to CPU for progressive JPEG (SOF2) and JBIG2/JPX streams; any marginal win from VA-API on SOF0 images is offset by init overhead.
-- **Corpus 09 (2.41×):** Largest scan corpus (490 pages). The VA-API path amortises init cost better at this scale; the cpu-only comparison uses the vaapi-enabled binary on `--backend cpu` which has slightly different Rayon scheduling.
-- **Overall:** iGPU VA-API is largely neutral on this workload mix. The only meaningful win is corpus-09 (2.41×), driven by scheduling differences rather than hardware JPEG decode (all frames are progressive SOF2, unsupported by `VAEntrypointVLD`). Dedicated GPU (nvJPEG) is the right tool for consistent gains.
+These two tables were recorded with every GPU feature of the time enabled:
+nvJPEG, nvJPEG2000 (5070 only), the device antialiased fill (`gpu-aa`, since
+removed) and the ICC lookup table. The README dates the RTX 5070 table to
+before v0.6.0, version not recorded. The speed-ups are against single-threaded
+pdftoppm and do not show the GPU winning: the v0.6.0 benchmark matrix on both
+machines found nvJPEG 5–13× **slower** than the 24-thread CPU JPEG decoder on
+every DCT-heavy corpus (ROADMAP, Phase 7), which is why nvJPEG is disabled.
 
----
-
-## GPU-accelerated: Ryzen 9 9900X3D + RTX 5070
-
-Built with all GPU features enabled (nvJPEG, nvJPEG2000, GPU AA fill, ICC CLUT). Compared against `pdftoppm` (CPU only) on the same machine.
+**Ryzen 9 9900X3D + RTX 5070 (before v0.6.0):**
 
 | # | Document | Pages | rasterrocket (GPU) | pdftoppm | Speedup |
 |---|---|---|---|---|---|
@@ -114,15 +213,8 @@ Built with all GPU features enabled (nvJPEG, nvJPEG2000, GPU AA fill, ICC CLUT).
 | 09 | 1836 scan, DCT | 490 | 71 s | 356 s | **5.0×** |
 | 10 | Scan, JBIG2+JPX | 576 | 19.6 s | 148.9 s | **7.6×** |
 
-GPU gains are largest on scan-heavy corpora where nvJPEG and nvJPEG2000 offload bulk JPEG/JPEG2000 decode from the CPU. Corpus 06 (modern layout DCT) is slower because the images are small and frequent — GPU dispatch overhead exceeds the decode savings at that image size.
-
----
-
-## GPU-accelerated: Intel i7-8700K + RTX 2080 Super (Turing, sm_75)
-
-Built with nvJPEG, GPU AA fill, and ICC CLUT features. nvJPEG2000 is not available on Turing (sm_75); JBIG2/JPEG2000 streams fall through to CPU. Compared against `pdftoppm` (CPU only) on the same machine.
-
-**Build:** `CUDA_ARCH=sm_75 LIBZ_SYS_STATIC=1 RUSTFLAGS="-C target-cpu=native" cargo build --release -p rasterrocket-cli --features "rasterrocket/nvjpeg,rasterrocket/gpu-aa,rasterrocket/gpu-icc"`
+**i7-8700K + RTX 2080 SUPER (`sm_75`), May 2026.** No nvJPEG2000 on this
+machine; JBIG2 and JPEG 2000 decoded on the CPU.
 
 | # | Document | Pages | rasterrocket (GPU) | pdftoppm | Speedup |
 |---|---|---|---|---|---|
@@ -137,21 +229,11 @@ Built with nvJPEG, GPU AA fill, and ICC CLUT features. nvJPEG2000 is not availab
 | 09 | 1836 scan, DCT | 490 | 14 003 ms | 633 098 ms | **45.2×** |
 | 10 | Scan, JBIG2+JPX | 576 | 57 850 ms | 311 040 ms | **5.4×** |
 
-### Notes
+## Vulkan backend, v0.8.0 (RTX 5070 + 9900X3D)
 
-- **Short PDFs (01–02):** GPU init overhead exceeds any decode savings at 16 pages. 0.76–0.88× expected.
-- **Corpus 07 (0.58×):** Dense small JPEG pages — nvJPEG dispatch overhead per image exceeds decode savings. The RTX 2080 Super's nvJPEG throughput is outrun by the 12-thread CPU path for high-frequency small images.
-- **Corpora 08–09 (38.6×, 45.2×):** Headline results. Large progressive JPEG scan pages offloaded to nvJPEG (Turing supports progressive JPEG unlike VA-API). pdftoppm takes 8–10 minutes single-threaded; GPU finishes in 12–14 seconds.
-- **Corpus 10 (5.4×):** JBIG2+JPX — no nvJPEG2000 on Turing, falls through to CPU. Speedup is purely from Rayon parallelism vs pdftoppm single-threaded, same as the CPU-only result.
-- **vs CPU-only on same machine:** GPU adds overhead on corpora 01–07 relative to the CPU-only run (GPU init cost). The win is exclusively on scan-heavy corpora 08–09 where nvJPEG offloads large JPEG decode from the CPU thread pool.
-
----
-
-## Vulkan compute backend (RTX 5070 + 9900X3D)
-
-End-to-end render timings for `--backend cpu` (mode A), `--backend cuda` with `nvjpeg,gpu-aa,gpu-icc` (mode D), and `--backend vulkan` with `vulkan,gpu-aa` (mode V). Vector-/text-heavy corpora 01–05 only — DCT-heavy corpora 06–10 deliberately skipped because the Vulkan binary doesn't include nvjpeg, so they would compare CPU JPEG decode against silicon and bias the result away from what the Vulkan backend actually migrated.
-
-**Build:** `CUDA_ARCH=sm_120 scripts/bench_v10.sh`. Hyperfine 5 runs / 1 warmup; `posix_fadvise(FADV_DONTNEED)` cache eviction between runs.
+Modes: A `--backend cpu`, D `--backend cuda` (nvJPEG, device AA fill, ICC
+lookup table), V `--backend vulkan` (device AA fill). Corpora 01–05 only.
+Hyperfine, 5 runs, 1 warm-up, cache evicted between runs.
 
 | # | Document | Pages | A. CPU-only | D. CUDA full GPU | V. Vulkan |
 |---|---|---|---|---|---|
@@ -161,24 +243,20 @@ End-to-end render timings for `--backend cpu` (mode A), `--backend cuda` with `n
 | 04 | Ebook, mixed | 358 | 373 ± 4 ms | 830 ± 4 ms | 486 ± 5 ms |
 | 05 | Academic book | 601 | 887 ± 13 ms | 1234 ± 27 ms | 1018 ± 14 ms |
 
-**Bench-gate results:**
+The CPU was fastest on every corpus. Vulkan was faster than CUDA mode D
+largely because D initialised nvJPEG and the ICC table even on documents
+without JPEGs. Vulkan output was byte-identical to CUDA (16/16 pages of
+corpus-02) and to the CPU (358/358 pages of corpus-04). Vulkan has since run
+on AMD (RADV, v1.5.0), Apple (MoltenVK, v2.1.0) and llvmpipe.
 
-| Criterion | Threshold | Result |
-|---|---|---|
-| CUDA path no regression vs v0.7.0 mode D | ≤ +5% slower | **PASS** on all 5 corpora (Δ −11.2% … +2.6% vs live-captured v0.7.0 baseline) |
-| Vulkan pixel-diff ≤ 1 LSB vs CUDA | byte-identical | **PASS** (16/16 byte-identical on corpus-02; 358/358 byte-identical Vulkan-vs-CPU on corpus-04) |
-| Vulkan timing within 15% of CUDA | ≤ 1.15× | **PASS** — Vulkan is faster than CUDA on every corpus (V/D 0.27–0.82×) |
-| Cross-vendor proof of life on AMD or Intel | first-pixel render | **BLOCKED** on hardware (no AMD/Intel GPU on this dev box) |
+## v0.9.0 and v0.9.1 mode comparison (RTX 5070 + 9900X3D)
 
-The Vulkan-faster-than-CUDA result is not strictly apples-to-apples: CUDA mode D pays nvjpeg / ICC-CLUT init even on text-only corpora that don't decode JPEGs; the Vulkan binary skips those. The baseline for criterion 1 is **live-captured** rather than read from `bench/v070/D.txt` — driver/system state has drifted since v0.7.0, so stale numbers would have flagged an environmental change as a regression.
+Mode H / C-huff / V-huff used the GPU parallel-Huffman JPEG decoder, forced on
+with `PDF_RASTER_HUFFMAN_THRESHOLD=0`; that decoder and variable no longer
+exist. In v0.9.0, mode A ran under load 1.3 and modes D and H under load
+27–30, so their absolute numbers are pessimistic.
 
----
-
-## v0.9.0 four-mode benchmark (RTX 5070 + 9900X3D)
-
-Four-mode full-corpus run covering CPU-only (A), CUDA+nvJPEG (D), CUDA parallel-Huffman (H), and Vulkan parallel-Huffman (V). Mode V was not available on this bench machine (no Vulkan ICD detected). Run with `scripts/bench_v090.sh`; results in `bench/v090/results.md`.
-
-**Mode H** exercises the `gpu-jpeg-huffman` path (`JpegGpuDecoder<CudaBackend>`). `GPU_JPEG_HUFFMAN_THRESHOLD_PX = u32::MAX` keeps the path dormant in production — these are architecture-validation numbers, not production dispatch numbers.
+**v0.9.0:** A CPU only, D CUDA + nvJPEG, H CUDA parallel-Huffman.
 
 | Corpus | A. CPU-only | D. CUDA + nvJPEG | H. CUDA parallel-Huffman | H/A |
 |---|---|---|---|---|
@@ -193,13 +271,8 @@ Four-mode full-corpus run covering CPU-only (A), CUDA+nvJPEG (D), CUDA parallel-
 | 09 scan DCT 1836 | 2171±23 ms | 2628±132 ms | 2311±25 ms | 1.06× |
 | 10 scan JBIG2+JPX | 17810±247 ms | 18418±550 ms | 18093±262 ms | 1.02× |
 
-Mode A ran under load 1.3; modes D and H ran under load 27–30 (other work in progress), so the absolute D/H numbers are pessimistic. See `bench/v090/results.md` for the full V column and regression table.
-
----
-
-## v0.9.1 five-mode benchmark (RTX 5070 + 9900X3D)
-
-Five-mode full-corpus run: CPU-only (A), CUDA+nvJPEG (C-std), CUDA parallel-Huffman (C-huff), Vulkan with CPU JPEG (V-std), Vulkan parallel-Huffman (V-huff). `PDF_RASTER_HUFFMAN_THRESHOLD=0` forces all eligible JPEGs through the GPU parallel-Huffman path for the Huffman modes. Run with `scripts/bench_v091.sh`; raw results in `bench/v091/`.
+**v0.9.1:** A CPU only, C-std CUDA + nvJPEG, C-huff CUDA parallel-Huffman,
+V-std Vulkan with CPU JPEG, V-huff Vulkan parallel-Huffman.
 
 | Corpus | A. CPU-only | C-std. CUDA+nvJPEG | C-huff. CUDA Huffman | V-std. Vulkan (CPU JPEG) | V-huff. Vulkan Huffman |
 |---|---|---|---|---|---|
@@ -214,19 +287,14 @@ Five-mode full-corpus run: CPU-only (A), CUDA+nvJPEG (C-std), CUDA parallel-Huff
 | 09 1836 scan, DCT | 2 859 ± 658 ms | 2 625 ± 56 ms | 2 360 ± 43 ms | 3 121 ± 92 ms | 3 136 ± 14 ms |
 | 10 Scan, JBIG2+JPX | 17 616 ± 260 ms | 17 539 ± 365 ms | 17 904 ± 162 ms | 18 129 ± 159 ms | 17 918 ± 372 ms |
 
-**Notes:**
-- C-huff beats C-std (nvJPEG) on 7/10 corpora. The gains are largest on text-heavy corpora (01–04) where nvJPEG's per-image init cost dominates over small-image decode time.
-- V-huff matches V-std on most corpora. The only clear win for GPU Huffman on Vulkan is corpus-08 (baseline JPEG, 390 pages): 2 854 ms vs 3 188 ms = 0.90×.
-- Vulkan is 3–5× slower than CPU-only on short workloads (01–05) due to per-process init amortisation. On production workloads with many documents, use `open_session` and keep the process alive.
-- `PDF_RASTER_HUFFMAN_THRESHOLD=0` forces dispatch for benchmarking; production default keeps the parallel-Huffman path dormant until the crossover threshold is tuned.
+The CPU was fastest on 9 of 10 corpora; corpus 09's CPU figure has σ = 658 ms
+from background load (v0.9.0's 2 171 ms is more representative). The Vulkan
+columns include a per-process start-up the v0.8.0 run did not show.
 
----
+## CPU-only version history, v0.1.0–v0.9.1 (9900X3D)
 
-## Version regression history (CPU-only, cold cache)
-
-All five minor versions benchmarked on the Ryzen 9 9900X3D, CPU-only backend, 150 DPI, cold cache. No pdftoppm reference — this table is purely for tracking regression and improvement across releases.
-
-Built with `RUSTFLAGS="-C target-cpu=native"` at each tagged commit. v0.1.0–v0.3.0 use `glibc malloc`; v0.4.0+ use `mimalloc`.
+CPU backend, 150 dpi, cold cache, built with `-C target-cpu=native` at each
+tag. v0.1.0–v0.3.0 used glibc malloc, v0.4.0 and later mimalloc.
 
 | Corpus | v0.1.0 | v0.2.0 | v0.3.0 | v0.4.0 | v0.5.1 | v0.6.0 † | v0.7.0 | v0.8.0 | v0.9.0 | v0.9.1 |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -247,24 +315,28 @@ Built with `RUSTFLAGS="-C target-cpu=native"` at each tagged commit. v0.1.0–v0
 
 § Corpus-09 v0.9.1 shows high variance (σ = 658 ms, 23% of mean) due to background load during the bench run. The v0.9.0 median (2 171 ms) is more representative; this is not a regression.
 
-### What the numbers show
+† v0.6.0 was measured with RAM-backed output (`--ram`, default since then);
+earlier versions wrote PPM to a tmpfs path. Hyperfine, 5 runs, 1 warm-up.
 
-**Corpora 01–07 and 10 are essentially flat.** The native text, vector, JBIG2, and JPEG 2000 render paths have not regressed or improved in wall time across any release — variance is noise. This is both reassuring (no regressions) and honest (no CPU-path gains either).
+‡ Page-count drift: in the v0.6.0 column corpora 02, 05, 06 and 08 rendered a
+different page subset (02: 1 page of 16; 05: ~50 of 601; 06: ~30 of 160; 08:
+150 of 390), so those rows are not comparable across columns. Corpora 01,
+03, 04, 07, 09 and 10 kept their page counts.
 
-**Corpus 08 (baseline JPEG, 390 pages)** shows mild drift: +1–2 s added over v0.1.0 baseline. The renderer adds overhead with each release — more dispatch layers, more feature flag branches, more plumbing through the call stack — and it accumulates. At ~12 s total the regression is ~10% over five versions. Not catastrophic but real.
+§ Corpus 09 at v0.9.1: σ = 658 ms (23 % of the mean) from background load.
 
-**Corpus 09 (progressive JPEG, 490 pages) is the headline.** v0.1.0 ran in 35 s. v0.2.0 blew up to 77 s — a 2.2× regression. v0.3.0 partially recovered (58 s), v0.4.0 remained slow (60 s), v0.5.1 recovered to 36 s (nearly back to v0.1.0), and v0.6.0 dropped to **2.54 s** — a 14× win over the previous best.
+**Corpus 09 (progressive JPEG, 490 pages).** v0.2.0 introduced VA-API JPEG
+dispatch, and every progressive frame tried VA-API first, failed (VA-API
+decodes baseline only) and fell back to the CPU decoder, paying the parse
+twice: 35 s at v0.1.0 became 77 s. v0.5.1's SOF-aware routing sent
+progressive JPEGs straight to the CPU decoder (36 s).
 
-The cause: v0.2.0 introduced VA-API JPEG dispatch. Even on a CPU-only build, every progressive JPEG frame attempted VA-API decode first, failed (VA-API is baseline-only), and fell through to zune-jpeg — paying parse overhead for every single frame in a 490-page progressive-JPEG corpus. v0.5.1 fixed this with SOF-aware routing that short-circuits progressive JPEG directly to zune-jpeg without touching VA-API.
-
-### What v0.6.0 changed
-
-Two things broke open the workloads that had been stuck:
-
-- **lopdf rip-out.** lopdf 0.40 was replaced by an in-tree `pdf` crate (lazy mmap-based parser, threadsafe per-object cache, ObjStm cached once across workers, DOS-hardened). lopdf's `load_objects_raw` had been burning ~20% of corpus-07 cycles in `nom_locate`'s `memchr` on the main thread before any render worker could start, capping effective parallelism at ~1.6 of 24 cores. Corpus-07 went from 757 ms (v0.5.1) to **689 ms cold cache**, with the prior hot-cache best (~2.2 s) now beaten cold.
-- **RAM-backed output by default.** The previous temp-file + atomic-rename pattern triggered ext4 `auto_da_alloc` on every page, parking 24 workers in `do_renameat2`. v0.6.0 writes pages directly to `/dev/shm/rasterrocket-<pid>-<nanos>/` for bare-stem prefixes; a `SpillPolicy` polls `/proc/meminfo` every 100 ms and falls subsequent pages through to disk when MemAvailable drops below 1 GiB. This is the dominant factor in the corpus-09 result and a non-trivial contributor on every JPEG-heavy corpus.
-
-CPU utilisation (sampled with `mpstat`) on the v0.6.0 cold runs:
+**v0.6.0** dropped it to 2.5 s with two changes: the in-tree PDF parser
+replaced lopdf, whose object loading had held the main thread before workers
+could start (corpus 07: 757 → 689 ms cold), and pages were written to a RAM
+directory by default, since the temp-file-and-rename pattern parked the
+workers in ext4's `auto_da_alloc` on every page. CPU utilisation sampled with
+`mpstat` on the v0.6.0 runs:
 
 | Corpus | Pages | CPU avg | CPU peak |
 |---|---|---|---|
@@ -275,76 +347,63 @@ CPU utilisation (sampled with `mpstat`) on the v0.6.0 cold runs:
 | 09 scan-dct-1836 | 490 | 65% | 100% |
 | 10 scan-jbig2-jpx | 576 | 96% | 99% |
 
-Corpora 01–04 finished faster than `mpstat`'s 1 s sampling window — CPU% is unmeasured for those rows. The remaining headroom (corpus-07 sitting at 48% average) is the next thing to chase: with the parser unblocked the bottleneck has moved further down the pipeline.
-
-### Lessons
-
-The version history makes one thing clear: **every new dispatch layer has a cost that shows up in cold benchmarks even when the feature is not active.** Adding GPU/VA-API paths adds branching and initialization overhead that runs on every JPEG frame regardless of backend. This is the nature of a feature-rich pipeline — each capability added to the fast path is overhead added to all paths.
-
-The practical implication: **re-run this table before every release.** A new feature that looks neutral in isolation may show a corpus-09-style blowup only when measured across a full cold-cache run. `tests/bench_versions.sh` automates the build and timing for all versions.
+Corpora 01–04 finished within `mpstat`'s 1 s sampling window.
 
 ---
 
-## Parallelism diagnostic traps
+## Diagnosing low parallelism
 
-These are failure modes that have caused multi-day benchmark investigations. Check them in order before touching domain code.
+Failure modes that cost days of benchmark investigation. Check them before
+domain code.
 
-### 1. Low CPU utilisation ≠ I/O bound
-
-20–30% CPU across all threads on a JPEG-heavy corpus is not a sign of disk bottleneck. It can be allocator contention. glibc malloc serializes under concurrent large allocations via a futex — threads appear idle but are queued on a lock. This is invisible in `top`/`htop` (blocked threads show ~0% user and ~0% sys).
-
-**First check:** run with `--timings`. If pages of similar size show wildly different wall times on different threads, something shared is serializing them.
-
-```bash
-./target/release/rrocket --timings corpus.pdf /tmp/out/ 2>&1 | grep timing
-```
-
-**Second check:** `perf record`, then look for allocator symbols.
-
-```bash
-perf record -g ./target/release/rrocket corpus.pdf /tmp/out/
-perf report   # look for: malloc, free, __lll_lock_wait, _int_malloc
-```
-
-If allocator symbols are hot: the fix is already in place (mimalloc is the global allocator in the CLI binary). Any new binary or benchmark harness must also use mimalloc.
-
-### 2. GPU backend serialization
-
-`NVJPEG_BACKEND_HARDWARE` routes all decodes through a single hardware engine — effective single-threading regardless of Rayon pool size. The CLI uses `GPU_HYBRID` (per-thread software pipeline + hardware assist), which is correct for multi-threaded workloads. If a new GPU path shows unexpected serialization, verify the backend constant.
-
-### 3. VA-API per-frame context overhead
-
-VA-API creates/destroys `VAContext`+`VASurface` per decode unless context reuse is active. This overhead eats the decode win for high-frequency small JPEG pages. If VA-API benchmarks show no gain over CPU, check whether context reuse is triggering (same dimensions across frames required).
-
-### 4. Serial prescan on the hot path
-
-A serial pre-scan pass over all pages before rendering starts blocks the first render thread until all pages are scanned. This was removed. If prescan-like logic is re-introduced, ensure it runs inline per render thread, not as a sequential preflight.
-
----
+1. **Low CPU utilisation is not proof of I/O.** 20–30 % CPU on a JPEG-heavy
+   document can be allocator contention: glibc malloc serialises concurrent
+   large allocations on a lock, and the waiting threads show as idle. Check
+   per-page times (`rrocket --timings`, per page and thread index on stderr),
+   then `perf record -g` for `malloc`, `free`, `_int_malloc` and
+   `__lll_lock_wait`. The `rrocket` binary uses mimalloc; a new binary or
+   harness should too.
+2. **A serial pre-pass before rendering** blocks every worker until it
+   finishes. One was removed; per-page preparation belongs on the render
+   threads.
+3. **GPU decoder serialisation** (historical, nvJPEG being disabled):
+   `NVJPEG_BACKEND_HARDWARE` routes every decode through one engine; the
+   integration used `GPU_HYBRID`.
+4. **VA-API context set-up per frame** (historical, VA-API decode being
+   dormant): a context and surface per decode eats the gain on small,
+   frequent JPEGs unless contexts are reused.
 
 ## Reproducing
 
+The corpus scripts behind the historical tables are retired. The current
+tools, as listed in ROADMAP.md's Benchmarking section:
+
 ```bash
-# Build CPU-only release
+# Release build (add --features vulkan, or the CUDA features, for GPU runs)
 RUSTFLAGS="-C target-cpu=native" cargo build --release -p rasterrocket-cli
 
-# Run the full corpus benchmark (CPU vs pdftoppm)
-tests/bench_corpus.sh
+# Wall clock against pdftoppm
+hyperfine --warmup 3 --runs 8 \
+  "target/release/rrocket --no-ram --backend cpu -r 150 $PDF out/p" \
+  "pdftoppm -r 150 $PDF ref/p"
 
-# VA-API iGPU build (Linux, AMD/Intel iGPU)
-RUSTFLAGS="-C target-cpu=native" cargo build --release -p rasterrocket-cli \
-  --features "vaapi"
-tests/bench_corpus.sh --backend vaapi --vaapi-device /dev/dri/renderD129
+# Per-page latency against pdfium, in process, one pinned core
+tests/compare/latency.sh -r 150 tests/fixtures/corpus-*.pdf
 
-# Full pixel-diff comparison (verifies correctness, not just speed)
-tests/compare/compare.sh -r 150 input.pdf
+# Pixel diff against pdftoppm / pdfium
+tests/compare/compare.sh -r 150 $PDF
+
+# Fill microbenchmark (raster crate vs vello_cpu)
+RUSTFLAGS="-C target-cpu=native" cargo run -p bench --bin bench --release -- --iters 30 --stars 200
+
+# GPU: start-up costs and dispatch crossovers (gpu crate; build with the
+# features of the backend measured)
+cargo run -p rasterrocket-gpu --release --bin startup_bench
+CUDA_ARCH=sm_120 cargo run -p rasterrocket-gpu --release --bin threshold_bench
+
+# GPU pages, production path (needs the vulkan feature)
+cargo run -p bench --release --features vulkan --bin page_gpu_bench
 ```
 
-To reproduce the GPU benchmarks, build with the full feature set:
-
-```bash
-CUDA_ARCH=sm_120 RUSTFLAGS="-C target-cpu=native" \
-  cargo build --release -p rasterrocket-cli \
-  --features "nvjpeg,nvjpeg2k,gpu-aa,gpu-icc"
-tests/bench_corpus.sh --backend cuda
-```
+The corpus fixtures (`tests/fixtures/corpus-01` … `corpus-10`) are not in the
+repository.

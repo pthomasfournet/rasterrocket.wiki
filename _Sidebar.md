@@ -1,37 +1,39 @@
-## 🏠 [pdf-raster](Home)
+## [rasterrocket](Home)
 
-Pure Rust PDF → pixels pipeline.
-No Poppler. No subprocesses.
+PDF to pixel buffers in Rust.
+No Poppler, no subprocesses.
 
 ---
 
-## 🚀 Getting Started
+**Start**
 
 - [Home](Home)
-- [Quick Start](Home#quick-start)
-- [Adding the Dependency](Home#adding-the-dependency)
+- [Quick start](Home#quick-start)
+- [Documentation](Documentation)
 
 ---
 
-## 🔌 Integration Guides
+**Integration guides**
 
 - [OCR Integration](OCR-Integration)
-  Tesseract · ocrs
+  Tesseract · ocrs · scan preparation
 - [LLM Vision OCR](LLM-Vision-OCR-Integration)
-  Cloud Vision · GPT-5 · Mistral
+  Cloud Vision · OpenAI · Mistral OCR · vLLM
 
 ---
 
-## 📊 Reference
+**Records**
 
 - [Benchmarks](Benchmarks)
-  CPU · GPU · version history
+  current · historical
+- [Parallel-Huffman GPU JPEG post-mortem](Parallel-Huffman-JPEG-GPU-Postmortem)
 
 ---
 
-## 🔗 Links
+**Repository**
 
-- [Repository](https://github.com/pthomasfournet/pdf-raster)
-- [API Reference](https://github.com/pthomasfournet/pdf-raster/blob/master/docs/api-reference.md)
-- [CLI Reference](https://github.com/pthomasfournet/pdf-raster/blob/master/docs/cli-reference.md)
-- [Changelog](https://github.com/pthomasfournet/pdf-raster/blob/master/CHANGELOG.md)
+- [rasterrocket on GitHub](https://github.com/pthomasfournet/rasterrocket)
+- [API reference](https://github.com/pthomasfournet/rasterrocket/blob/master/docs/api-reference.md)
+- [CLI reference](https://github.com/pthomasfournet/rasterrocket/blob/master/docs/cli-reference.md)
+- [Release history](https://github.com/pthomasfournet/rasterrocket/blob/master/ROADMAP.md#release-history)
+- [Changelog](https://github.com/pthomasfournet/rasterrocket/blob/master/CHANGELOG.md)
