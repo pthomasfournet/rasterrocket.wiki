@@ -385,8 +385,8 @@ documentation ([models](https://api-docs.deepseek.com/quick_start/pricing),
 ### Setup
 
 Install OpenCode by one of the methods on its
-[install page](https://opencode.ai/docs/), for example
-`npm install -g @opencode/cli`. Connect DeepSeek interactively with `/connect`
+[install page](https://opencode.ai/docs/) (the 1.x releases are the npm
+package `opencode-ai`; the V2 documentation names `@opencode/cli`). Connect DeepSeek interactively with `/connect`
 in the TUI (choose `deepseek`, enter the API key), or with
 `opencode auth login deepseek`. Alternatively, give the server the
 `DEEPSEEK_API_KEY` environment variable: OpenCode's provider catalog,
@@ -394,27 +394,10 @@ in the TUI (choose `deepseek`, enter the API key), or with
 `deepseek` provider. `opencode models` lists the model references. The
 DeepSeek vision model is `deepseek/deepseek-flash`.
 
-The default `build` agent allows every tool, shell included. For
-transcription the model needs no tools, so define an agent that denies them
-all, in `~/.config/opencode/agents/ocr.md`:
-
-```md
----
-description: Transcribes attached page images
-mode: primary
-permissions:
-  - action: "*"
-    resource: "*"
-    effect: deny
----
-
-Transcribe all text in the attached page image exactly as it appears, in
-reading order. Output only the transcription, with no commentary.
-```
-
-OpenCode's attachments page says it reads each attachment before it admits
-the prompt; its documentation does not tie that to the tool rules. That the
-page still reaches the model under this agent was not tested.
+`opencode run` does not auto-approve tool permissions unless given `--auto`,
+and transcription needs no tools. Run it in a directory that holds only the
+page images, so no tool the default agent may still use has anything else to
+read.
 
 ### Shell
 
@@ -422,27 +405,26 @@ page still reaches the model under this agent was not tested.
 mkdir -p out text
 rrocket --gray --jpeg -r 150 scan.pdf ./out/page
 
-# DEEPSEEK_API_KEY must be set in the environment (or connect with /connect instead).
 for f in out/page-*.jpg; do
-    opencode run --standalone --agent ocr --model deepseek/deepseek-flash \
-        --file "$(realpath "$f")" \
-        "Transcribe the attached page." \
+    opencode run --model deepseek/deepseek-flash \
+        "Transcribe all text in the attached page image exactly, as plain text. Output only the text." \
+        --file "$f" \
         > "text/$(basename "$f" .jpg).txt"
 done
 ```
 
-rrocket pads page numbers to the width of the page count, so the glob lists
-the pages in order. `--standalone` starts a private server for each command,
-which picks up `DEEPSEEK_API_KEY` from the shell. To use the shared background
-server instead, store the key once with
-`opencode service set env DEEPSEEK_API_KEY "$DEEPSEEK_API_KEY"`, or connect
-an account, and drop `--standalone`. Add `-f N -l M` to render a page range.
+The message goes before `--file`: `--file` takes a list, so a message after it
+is read as another file name. rrocket pads page numbers to the width of the
+page count, so the glob lists the pages in order. Add `-f N -l M` to render a
+page range.
 
-The `rrocket` line was run (2026-11-17; a Letter page at `-r 150` gives a
-1275 × 1650 gray JPEG of about 50 KB). The OpenCode loop was not run: OpenCode
-was not installed and no DeepSeek request was made. Before you rely on the redirected files, check what `opencode run`
-writes to standard output in your version. `opencode run --help` lists the
-other flags (`--format json` gives newline-delimited JSON).
+Tested 2026-11-17 with OpenCode 1.19.5 (the `opencode-ai` npm package) and a
+connected DeepSeek account, on a Letter page rendered at `-r 150` (a 1275 ×
+1650 gray JPEG of about 47 KB): the transcription was exact, standard output
+held only the reply, and the agent and model banner went to standard error.
+OpenCode's V2 documentation describes further options (`--standalone`, agent
+files with permission rules) that 1.19.5 does not have; check
+`opencode run --help` for your version.
 
 The model is also reachable without OpenCode. DeepSeek's endpoint
 `https://api.deepseek.com/chat/completions` takes the OpenAI chat-completions
