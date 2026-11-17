@@ -18,7 +18,7 @@ No Poppler, no subprocesses.
 - [OCR Integration](OCR-Integration)
   Tesseract · ocrs · scan preparation
 - [LLM Vision OCR](LLM-Vision-OCR-Integration)
-  Cloud Vision · OpenAI · Mistral OCR · vLLM
+  Cloud Vision · OpenAI · Mistral OCR · OpenCode + DeepSeek · vLLM
 
 ---
 
