@@ -37,7 +37,7 @@ against rasterrocket master at v2.4.0 with:
 
 ```toml
 [dependencies]
-rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
 anyhow = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["full"] }

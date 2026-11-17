@@ -18,7 +18,7 @@ dependency, pinned to a release tag:
 
 ```toml
 [dependencies]
-rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
 ```
 
 `rasterrocket` and `rasterrocket-cli` were published to crates.io once, at

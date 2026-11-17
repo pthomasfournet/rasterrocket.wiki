@@ -48,7 +48,7 @@ has the details.
 
 ```toml
 [dependencies]
-rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
 leptess = "0.14"
 anyhow = "1"
 ```
@@ -176,7 +176,7 @@ the better tools.
 
 ```toml
 [dependencies]
-rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
 ocrs = "0.14"
 rten = "0.28"
 anyhow = "1"
@@ -315,8 +315,8 @@ buffer:
 
 ```toml
 [dependencies]
-rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
-rasterrocket-camera = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.0" }
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
+rasterrocket-camera = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
 anyhow = "1"
 ```
 
