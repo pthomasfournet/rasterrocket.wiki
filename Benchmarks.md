@@ -15,17 +15,17 @@ new Direct3D 12 section (2026-11-19, unreleased master).
 
 | Machine | CPU | GPU | Used for |
 |---|---|---|---|
-| Development box (Linux) | AMD Ryzen 9 9900X3D, Zen 5, AVX-512, 12 cores / 24 threads, 128 MB L3 (3D V-Cache) | NVIDIA RTX 5070 (Blackwell, `sm_120`); AMD Raphael integrated GPU (RADV, VA-API) | Every current result unless stated |
-| Intel test box (Linux) | Intel Core i7-8700K, Coffee Lake, AVX2, 6 cores / 12 threads, 12 MB L3 | NVIDIA RTX 2080 SUPER (Turing, `sm_75`), driver 570 | AVX2 results; GPU pages |
+| Development box (Linux until 2026-11-17, Windows 11 since 2026-11-18) | AMD Ryzen 9 9900X3D, Zen 5, AVX-512, 12 cores / 24 threads, 128 MB L3 (3D V-Cache) | NVIDIA RTX 5070 (Blackwell, `sm_120`); AMD Raphael integrated GPU (RADV, VA-API) | Every current result unless stated; the Direct3D 12 results |
+| Intel box (Linux; the development machine since 2026-11-18) | Intel Core i7-8700K, Coffee Lake, AVX2, 6 cores / 12 threads, 12 MB L3 | NVIDIA RTX 2080 SUPER (Turing, `sm_75`), driver 570 for the 2026-11-16 results, 620.70 with CUDA 13.5 since 2026-11-18 | AVX2 results; GPU pages |
 | Mac | Apple A18 Pro, 8 GB | Its GPU, through MoltenVK | NEON tiers; GPU pages |
 | — | — | llvmpipe (Mesa's CPU Vulkan driver), on both Linux machines | GPU-page correctness |
 
 The README's
 [tested-hardware table](https://github.com/pthomasfournet/rasterrocket#tested-hardware)
 is the reference for what runs where. Other hardware, including M-series
-Macs, Intel GPUs, other NVIDIA cards and datacenter GPUs, is untested. On the
-RTX 2080 SUPER, CUDA runs only from a build with nvcc 12.4: a CUDA 13 build
-needs driver 580 or later.
+Macs, Intel GPUs, other NVIDIA cards and datacenter GPUs, is untested. Results
+recorded with driver 570 on the RTX 2080 SUPER used a CUDA build from
+nvcc 12.4.
 
 ---
 
@@ -111,6 +111,13 @@ on the Windows in-box Direct3D 12 runtime. Measured on the development box
 booted into Windows 11 (RTX 5070 driver, AMD Radeon iGPU, WARP 1.0.22), from
 master at d9a6be5c / 424f9881.
 
+Build: `cargo build --release -p rasterrocket-cli --features d3d12,gpu-icc,cache`.
+Parity: `rrocket --backend d3d12 --gpu-pages -r 150 --no-ram ...` against
+`--backend cpu`, SHA-256 per page (`--d3d12-device 5070|radeon|warp`, or
+`--gpu-devices all`). Largest page: `--gpu-pages --band-mib 4096` (one band;
+without it the CLI bands the page and renders it on the CPU), timed with
+`page_gpu_bench`. Whole process: hyperfine, 5 runs, `-l 64`.
+
 **Parity.** Every page of corpus-01…11 in RGB and gray at 8 and 16 bits,
 150 dpi (12 096 pages per variant), is byte-identical to `--backend cpu`, with
 no page falling back to the CPU: `--gpu-pages` on the RTX 5070, on the Radeon,
@@ -128,8 +135,8 @@ raster time from `render_page_timed`:
 | Radeon iGPU, D3D12 | 16.85 ms | declined (as above) |
 | Radeon iGPU, Vulkan | 18.54 ms | 63.35 ms |
 
-No run came near the Windows GPU timeout (2 s); every output was byte-identical
-to the CPU's.
+No run came near the Windows GPU timeout (the default is 2 s, configurable); the slowest
+device raster was 63 ms; every output was byte-identical to the CPU's.
 
 **Read-back** (RTX 5070, the same page at 600 dpi, 4958 × 7008): the device copy
 into the read-back buffer moves 139.0 MB (device word layout) in 2.63 ms
@@ -182,10 +189,20 @@ table says otherwise), built with `-C target-cpu=native`; pdftoppm (Poppler)
 24.02.0 on the Ryzen machine and 25.03.0 on the Intel one. The scripts used
 were retired with the `pdf-raster` package name.
 
-**Corpus:** 10 real-world PDFs spanning the common workload categories. Files are not distributed with the repository (see `.gitignore`); the corpus used internally matches the 10 fixture files in `tests/fixtures/corpus-*.pdf`.
+**Corpus:** 10 real-world PDFs spanning the common workload categories. Files are not distributed with the repository (see `.gitignore`); the corpus used internally matches fixtures `corpus-01` to `corpus-10`.
 
 | # | Document | File size | Pages | Character |
-|
+|---|---|---|---|---|
+| 01 | Native text, small | 84 KB | 16 | Light text-only |
+| 02 | Native vector + text | 236 KB | 16 | Vector paths + text |
+| 03 | Native text, dense | 2.1 MB | 254 | Dense typeset layout |
+| 04 | Ebook, mixed | 16 MB | 358 | Mixed text + raster |
+| 05 | Academic book | 12 MB | 601 | Images + vector diagrams |
+| 06 | Modern layout, DCT | 88 MB | 160 | JPEG-heavy print layout |
+| 07 | Journal, DCT-heavy | 168 MB | 162 | Dense JPEG page images |
+| 08 | 1927 scan, DCT | 145 MB | 390 | Scanned pages, JPEG |
+| 09 | 1836 scan, DCT | 148 MB | 490 | Scanned pages, JPEG |
+| 10 | Scan, JBIG2+JPX | 50 MB | 576 | Scanned, JBIG2 + JPEG 2000 |
 
 ## CPU-only vs pdftoppm: Ryzen 9 9900X3D (AVX-512) and i7-8700K (AVX2), v1.0.0
 
@@ -364,12 +381,6 @@ tag. v0.1.0–v0.3.0 used glibc malloc, v0.4.0 and later mimalloc.
 | **09 1836 scan, DCT** | **35 502 ms** | **77 132 ms** | **58 232 ms** | **60 137 ms** | **36 661 ms** | **2 540 ms ± 5 ms** | 2 481 ms | 2 095 ms ± 12 ms | 2 171 ms ± 23 ms | 2 859 ms ± 658 ms § |
 | 10 scan, JBIG2+JPX | 18 703 ms | 18 405 ms | 18 350 ms | 18 492 ms | 18 069 ms | 18 220 ms ± 55 ms | 17 938 ms | 17 410 ms ± 107 ms | 17 810 ms ± 247 ms | 17 616 ms ± 260 ms |
 
-† v0.6.0 measured with `--backend cpu --ram` (RAM-backed output is the new default; previous releases all wrote PPM to a tmpfs path explicitly). hyperfine 5 runs warmup 1.
-
-‡ Page-count drift in this column: corpora 02, 05, 06, 08 reflect a different page subset than the v0.1.0–v0.5.1 columns (02 1 page vs 16, 05 ~50 vs 601, 06 ~30 vs 160, 08 150 vs 390) — wall-time drops on those four rows are dominated by the smaller render set and are not directly comparable. Corpora 01, 03, 04, 07, 09, 10 retain their original page counts and are directly comparable across all columns.
-
-§ Corpus-09 v0.9.1 shows high variance (σ = 658 ms, 23% of mean) due to background load during the bench run. The v0.9.0 median (2 171 ms) is more representative; this is not a regression.
-
 † v0.6.0 was measured with RAM-backed output (`--ram`, default since then);
 earlier versions wrote PPM to a tmpfs path. Hyperfine, 5 runs, 1 warm-up.
 
@@ -458,7 +469,10 @@ CUDA_ARCH=sm_120 cargo run -p rasterrocket-gpu --release --bin threshold_bench
 
 # GPU pages, production path (needs the vulkan feature)
 cargo run -p bench --release --features vulkan --bin page_gpu_bench
+
+# GPU pages on Direct3D 12 (Windows)
+cargo run -p bench --release --features d3d12 --bin page_gpu_bench
 ```
 
-The corpus fixtures (`tests/fixtures/corpus-01` … `corpus-10`) are not in the
-repository.
+The corpus fixtures (`tests/fixtures/corpus-01` … `corpus-11`) are gitignored
+and not in the repository.
