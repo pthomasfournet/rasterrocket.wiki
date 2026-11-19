@@ -7,7 +7,7 @@ covers two local engines, **Tesseract** (through the `leptess` crate) and
 LLM-based OCR is on [LLM Vision OCR Integration](LLM-Vision-OCR-Integration).
 
 Every Rust sample on this page was compile-checked (`cargo check`, 2026-11-17)
-against rasterrocket master at v2.4.0 with `leptess` 0.14.0, `ocrs` 0.14.0,
+against rasterrocket v2.4.0 (v2.4.1 is a rasteriser fix and changes no API) with `leptess` 0.14.0, `ocrs` 0.14.0,
 `rten` 0.28.0 and `anyhow` 1; none was run against real model data on that
 date.
 

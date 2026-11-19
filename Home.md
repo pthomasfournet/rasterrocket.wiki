@@ -108,14 +108,16 @@ give the details per release.
   lookup table, NPP deskew, image cache; nvJPEG is wired but disabled) and
   Vulkan (image cache, ICC lookup table, and `--gpu-pages`, which renders
   whole pages on the device byte-identical to `--backend cpu`). `auto`
-  initialises no GPU at start-up. See [Benchmarks](Benchmarks) for what the
+  initialises no GPU at start-up. On Windows, unreleased master adds
+  Direct3D 12 (`--backend d3d12`: ICC lookup table, image cache,
+  `--gpu-pages`). See [Benchmarks](Benchmarks) for what the
   GPU paths measured.
 
 ## Tested hardware
 
 From the README's [tested-hardware table](https://github.com/pthomasfournet/rasterrocket#tested-hardware):
 AMD Ryzen 9 9900X3D (AVX-512) with an RTX 5070 and its AMD integrated GPU
-(RADV, VA-API); Intel i7-8700K (AVX2) with an RTX 2080 SUPER; an Apple A18 Pro
+(RADV, VA-API); Intel i7-8700K (AVX2) with an RTX 2080 SUPER; the 9900X3D machine under Windows 11 (RTX 5070, Radeon iGPU and WARP, Direct3D 12); an Apple A18 Pro
 (NEON, Vulkan through MoltenVK); llvmpipe; and GitHub's Linux, macOS and
 Windows runners (no GPU). Anything else, including M-series Macs, Intel GPUs,
 other NVIDIA cards and datacenter GPUs, is untested.
