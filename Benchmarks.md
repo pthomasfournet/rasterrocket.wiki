@@ -16,14 +16,14 @@ new Direct3D 12 section (2026-11-19, unreleased master).
 | Machine | CPU | GPU | Used for |
 |---|---|---|---|
 | Development box (Linux until 2026-11-17, Windows 11 since 2026-11-18) | AMD Ryzen 9 9900X3D, Zen 5, AVX-512, 12 cores / 24 threads, 128 MB L3 (3D V-Cache) | NVIDIA RTX 5070 (Blackwell, `sm_120`); AMD Raphael integrated GPU (RADV, VA-API) | Every current result unless stated; the Direct3D 12 results |
-| Intel box (Linux; the development machine since 2026-11-18) | Intel Core i7-8700K, Coffee Lake, AVX2, 6 cores / 12 threads, 12 MB L3 | NVIDIA RTX 2080 SUPER (Turing, `sm_75`), driver 570 for the 2026-11-16 results, 620.70 with CUDA 13.5 since 2026-11-18 | AVX2 results; GPU pages |
+| Intel box (Linux; the development machine since 2026-11-18; Windows for the CUDA 13.5 and UHD 630 runs) | Intel Core i7-8700K, Coffee Lake, AVX2, 6 cores / 12 threads, 12 MB L3 | NVIDIA RTX 2080 SUPER (Turing, `sm_75`), driver 570 for the 2026-11-16 results, 620.70 with CUDA 13.5 since 2026-11-18; Intel UHD 630 (Vulkan, Windows) | AVX2 results; GPU pages |
 | Mac | Apple A18 Pro, 8 GB | Its GPU, through MoltenVK | NEON tiers; GPU pages |
 | — | — | llvmpipe (Mesa's CPU Vulkan driver), on both Linux machines | GPU-page correctness |
 
 The README's
 [tested-hardware table](https://github.com/pthomasfournet/rasterrocket#tested-hardware)
 is the reference for what runs where. Other hardware, including M-series
-Macs, Intel GPUs, other NVIDIA cards and datacenter GPUs, is untested. Results
+Macs, Intel GPUs under Linux, other NVIDIA cards and datacenter GPUs, is untested. Results
 recorded with driver 570 on the RTX 2080 SUPER used a CUDA build from
 nvcc 12.4.
 
@@ -159,7 +159,7 @@ first 64 pages of each fixture, hyperfine, 5 runs, medians in seconds):
 | corpus-09 | 0.884 | 1.317 | 1.49 |
 | corpus-10 | 0.990 | 1.199 | 1.21 |
 | corpus-11 | 0.189 | 0.355 | 1.88 |
-| **Sum** | 6.204 | 8.739 | **1.41** |
+| **Sum** | 6.205 | 8.739 | **1.41** |
 
 Most of the gap is a fixed start-up cost: the one-page corpus-11 takes
 0.35 s against 0.18 s. On the timed page itself the two APIs are level
@@ -471,7 +471,7 @@ CUDA_ARCH=sm_120 cargo run -p rasterrocket-gpu --release --bin threshold_bench
 cargo run -p bench --release --features vulkan --bin page_gpu_bench
 
 # GPU pages on Direct3D 12 (Windows)
-cargo run -p bench --release --features d3d12 --bin page_gpu_bench
+cargo run -p bench --release --features d3d12 --bin page_gpu_bench -- --api d3d12
 ```
 
 The corpus fixtures (`tests/fixtures/corpus-01` … `corpus-11`) are gitignored
