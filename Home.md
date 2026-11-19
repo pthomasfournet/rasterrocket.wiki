@@ -1,9 +1,10 @@
 # rasterrocket
 
-A PDF renderer written in Rust that turns pages into pixel buffers in
-process: no Poppler, no subprocesses and no Leptonica in the render path. By
-default a page is an 8-bit grayscale buffer for an OCR engine such as
-Tesseract; RGB, RGBA and CMYK pages, 16 bits per sample and output ICC
+A fast PDF and comic-archive rasteriser, as a Rust library and a command,
+that turns pages into pixel buffers in process, on the CPU (AVX-512, AVX2,
+NEON) or the GPU (CUDA, Vulkan), and also writes image files, prints and
+faxes. By default a page is an 8-bit grayscale buffer for an OCR engine
+such as Tesseract; RGB, RGBA and CMYK pages, 16 bits per sample and output ICC
 profiles are options. The command-line tool is `rrocket`, with
 `pdftoppm`-style flags.
 

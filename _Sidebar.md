@@ -1,7 +1,7 @@
 ## [rasterrocket](Home)
 
-PDF to pixel buffers in Rust.
-No Poppler, no subprocesses.
+Fast PDF to pixel buffers,
+image files, print and fax.
 
 ---
 
