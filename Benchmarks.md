@@ -162,7 +162,7 @@ first 64 pages of each fixture, hyperfine, 5 runs, medians in seconds):
 | **Sum** | 6.205 | 8.739 | **1.41** |
 
 Most of the gap is a fixed start-up cost: the one-page corpus-11 takes
-0.35 s against 0.18 s. On the timed page itself the two APIs are level
+0.355 s against 0.189 s. On the timed page itself the two APIs are level
 (device raster and copy above). D3D12 never ran on an Intel adapter.
 
 ## CPU rasteriser
