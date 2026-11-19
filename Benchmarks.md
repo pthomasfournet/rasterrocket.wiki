@@ -8,7 +8,8 @@ recorded from April to May 2026, for v0.1.0–v1.0.0; they have not been re-run,
 and several of the GPU paths they measure have since been disabled or removed.
 Read them as records of those versions, not as measurements of master.
 
-No benchmark was re-run for this revision of the page (2026-11-17).
+No benchmark was re-run for this revision of the page (2026-11-17), except the
+new Direct3D 12 section (2026-11-19, unreleased master).
 
 ## Hardware
 
@@ -102,6 +103,60 @@ This is not a card-to-card comparison. Most of a GPU page's time is the
 recording of its paint commands, which runs on the CPU, and the two host
 CPUs differ greatly (12 MB L3 against 128 MB of V-Cache, three CPU
 generations apart).
+
+## GPU pages on Direct3D 12 (Windows, unreleased, 2026-11-19)
+
+`--backend d3d12 --gpu-pages` runs the same Slang kernels, compiled to DXIL,
+on the Windows in-box Direct3D 12 runtime. Measured on the development box
+booted into Windows 11 (RTX 5070 driver, AMD Radeon iGPU, WARP 1.0.22), from
+master at d9a6be5c / 424f9881.
+
+**Parity.** Every page of corpus-01…11 in RGB and gray at 8 and 16 bits,
+150 dpi (12 096 pages per variant), is byte-identical to `--backend cpu`, with
+no page falling back to the CPU: `--gpu-pages` on the RTX 5070, on the Radeon,
+and on both together (`--gpu-devices all`). The same holds for
+`--backend d3d12` without `--gpu-pages` (ICC lookup table and image cache).
+WARP matched on corpus-01.
+
+**Largest page** (corpus-04 p. 271, 4 640 paint commands, one band), device
+raster time from `render_page_timed`:
+
+| | 600 dpi | 1200 dpi |
+|---|---|---|
+| RTX 5070, D3D12 | 1.17 ms | declined (page over the 2^27-element view limit; renders on the CPU) |
+| RTX 5070, Vulkan | 1.18 ms | 4.57 ms |
+| Radeon iGPU, D3D12 | 16.85 ms | declined (as above) |
+| Radeon iGPU, Vulkan | 18.54 ms | 63.35 ms |
+
+No run came near the Windows GPU timeout (2 s); every output was byte-identical
+to the CPU's.
+
+**Read-back** (RTX 5070, the same page at 600 dpi, 4958 × 7008): the device copy
+into the read-back buffer moves 139.0 MB (device word layout) in 2.63 ms
+(52.8 GB/s) on both APIs; the host copy of the packed RGB page, 104.2 MB, takes
+42.6–42.8 ms (2.44 GB/s).
+
+**Whole process, D3D12 against Vulkan** (RTX 5070, `--gpu-pages`, 150 dpi,
+first 64 pages of each fixture, hyperfine, 5 runs, medians in seconds):
+
+| Fixture | Vulkan | D3D12 | D3D12 / Vulkan |
+|---|---:|---:|---:|
+| corpus-01 | 0.220 | 0.424 | 1.93 |
+| corpus-02 | 0.223 | 0.417 | 1.87 |
+| corpus-03 | 0.411 | 0.529 | 1.29 |
+| corpus-04 | 0.385 | 0.784 | 2.04 |
+| corpus-05 | 0.430 | 0.735 | 1.71 |
+| corpus-06 | 1.022 | 1.340 | 1.31 |
+| corpus-07 | 0.611 | 0.685 | 1.12 |
+| corpus-08 | 0.840 | 0.954 | 1.14 |
+| corpus-09 | 0.884 | 1.317 | 1.49 |
+| corpus-10 | 0.990 | 1.199 | 1.21 |
+| corpus-11 | 0.189 | 0.355 | 1.88 |
+| **Sum** | 6.204 | 8.739 | **1.41** |
+
+Most of the gap is a fixed start-up cost: the one-page corpus-11 takes
+0.35 s against 0.18 s. On the timed page itself the two APIs are level
+(device raster and copy above). D3D12 never ran on an Intel adapter.
 
 ## CPU rasteriser
 
