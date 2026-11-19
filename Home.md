@@ -5,8 +5,7 @@ that turns pages into pixel buffers in process, on the CPU (AVX-512, AVX2,
 NEON) or the GPU (CUDA, Vulkan), and also writes image files, prints and
 faxes. By default a page is an 8-bit grayscale buffer for an OCR engine
 such as Tesseract; RGB, RGBA and CMYK pages, 16 bits per sample and output ICC
-profiles are options. The command-line tool is `rrocket`, with
-`pdftoppm`-style flags.
+profiles are options. The command-line tool is `rrocket`.
 
 This wiki holds integration guides and benchmark records. The reference
 documentation lives in the repository; the [Documentation](Documentation)
