@@ -10,7 +10,7 @@ benchmark records.
 
 | Section | Contents |
 |---|---|
-| [What's new](https://github.com/pthomasfournet/rasterrocket/blob/master/README.md#whats-new-in-v240) | Release summaries, v1.0.0 to v2.4.0, and the unreleased changes on master (v2.4.1 is a hairline fix, in ROADMAP.md) |
+| [What's new](https://github.com/pthomasfournet/rasterrocket/blob/master/README.md#whats-new-on-master-unreleased) | The unreleased changes on master, then release summaries, v2.4.0 back to v1.0.0 (v2.4.1 is a hairline fix, in ROADMAP.md) |
 | [Crates](https://github.com/pthomasfournet/rasterrocket/blob/master/README.md#crates) | The library, comic-archive, camera and CLI crates |
 | [Hardware compatibility](https://github.com/pthomasfournet/rasterrocket/blob/master/README.md#hardware-compatibility) | Tested hardware, untested targets, CPU and GPU support |
 | [Build](https://github.com/pthomasfournet/rasterrocket/blob/master/README.md#build) | CPU and GPU builds, `CUDA_ARCH`, feature flags, backend selection, sccache |
