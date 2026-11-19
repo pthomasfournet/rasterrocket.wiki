@@ -81,7 +81,7 @@ All numbers are mean ± σ from 5 hyperfine runs with cold-cache eviction betwee
 
 **CPU wins on 9 of 10 corpora.** The GPU Huffman path beats CPU-only exactly once — corpus 09, progressive JPEG, 490 pages — and that result has a σ of 658 ms (23% of mean) due to background load, making it unreliable.
 
-The interesting comparison is **C-huff vs C-std (nvJPEG)**. On text-heavy corpora (01–04), C-huff is 36–53% faster than nvJPEG. This is not because the parallel-Huffman decoder is faster at Huffman decoding — it's because nvJPEG on consumer hardware has significant per-image dispatch overhead that the custom path doesn't. On JPEG-heavy corpora (06–10) the margin closes to ±10%.
+The interesting comparison is **C-huff vs C-std (nvJPEG)**. On text-heavy corpora (02–04), C-huff is 36–53% faster than nvJPEG. This is not because the parallel-Huffman decoder is faster at Huffman decoding — it's because nvJPEG on consumer hardware has significant per-image dispatch overhead that the custom path doesn't. On JPEG-heavy corpora (06–10) the margin closes to ±10%.
 
 The comparison against CPU is the honest one. A 12-core/24-thread CPU with AVX-512 running `zune-jpeg` is a 24-way parallel decoder with SIMD-optimized IDCT. Our GPU decoder is also parallel, but it has PCIe latency and dispatch overhead that the CPU doesn't. For the aggregate-throughput workload that rasterrocket runs — many independent JPEG images, all pages of a document, 24 threads — the CPU wins because it keeps all 24 cores saturated without any PCIe round-trips.
 
