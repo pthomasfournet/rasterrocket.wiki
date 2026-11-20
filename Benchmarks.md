@@ -3,13 +3,14 @@
 Measured results for rasterrocket, with the date, version and hardware of
 each. The sections under **Current** come from the release notes in
 [ROADMAP.md](https://github.com/pthomasfournet/rasterrocket/blob/master/ROADMAP.md#release-history)
-for v2.2.0–v2.4.0 (November 2026). The sections under **Historical** were
+for v2.2.0–v2.4.0 (November 2026) and from its current-status notes for the
+v2.5.0 GPU-page and Direct3D 12 work. The sections under **Historical** were
 recorded from April to May 2026, for v0.1.0–v1.0.0; they have not been re-run,
 and several of the GPU paths they measure have since been disabled or removed.
 Read them as records of those versions, not as measurements of master.
 
 No benchmark was re-run for this revision of the page (2026-11-17), except the
-new Direct3D 12 section (2026-11-19, unreleased master).
+new Direct3D 12 section (2026-11-19, the v2.5.0 code).
 
 ## Hardware
 
@@ -104,7 +105,23 @@ recording of its paint commands, which runs on the CPU, and the two host
 CPUs differ greatly (12 MB L3 against 128 MB of V-Cache, three CPU
 generations apart).
 
-## GPU pages on Direct3D 12 (Windows, unreleased, 2026-11-19)
+**Waiting for the device and several devices (v2.5.0, 2026-11-18).** Every
+page that may render on the device now waits for it rather than falling to
+the CPU, and the device keeps three buffer sets so two pages stage or read
+back while one renders (corpus-05, 601 pages at 300 dpi, 24 threads, all on
+the RTX 5070: 2076 ms with one set, 1432 with three). With many threads the
+CPU stays faster, by 1.1–4× on the fixtures at 24 threads, since the device
+now sets the pace on cheap pages; with few threads the device wins on image
+pages (corpus-07, 120 pages at 150 dpi, 4 threads: 724 ms against 793 on the
+CPU). `--gpu-devices all` with the RTX 5070 and the RADV iGPU, whole process
+at 300 dpi, 24 threads, median of 5 (CPU / RTX alone / both): corpus-04
+379 / 1071 / 1029 ms, corpus-05 338 / 1387 / 1178 ms, corpus-07
+768 / 847 / 861 ms. On text pages four recording threads keep one RTX-class
+device busy; on image pages the CPU's image decode is the bottleneck, so a
+second device adds nothing there. Details in ROADMAP.md, "GPU pages wait for
+the device" and "GPU pages on several devices".
+
+## GPU pages on Direct3D 12 (Windows, v2.5.0, 2026-11-19)
 
 `--backend d3d12 --gpu-pages` runs the same Slang kernels, compiled to DXIL,
 on the Windows in-box Direct3D 12 runtime. Measured on the development box
@@ -140,8 +157,13 @@ device raster was 63 ms; every output was byte-identical to the CPU's.
 
 **Read-back** (RTX 5070, the same page at 600 dpi, 4958 × 7008): the device copy
 into the read-back buffer moves 139.0 MB (device word layout) in 2.63 ms
-(52.8 GB/s) on both APIs; the host copy of the packed RGB page, 104.2 MB, takes
-42.6–42.8 ms (2.44 GB/s).
+(52.8 GB/s) on both APIs; the host copy of the packed RGB page, 104.2 MB, took
+42.6–42.8 ms (2.44 GB/s) before the read-back repacked device pixels a word
+at a time. That change (later the same day; corpus-04, first 64 pages at
+150 dpi, `page_gpu_bench` per-page medians) cut the host copy of a page from
+2.60 to 0.31 ms on Vulkan and 2.68 to 0.29 ms on D3D12 (RTX 5070), and
+5.49 to 1.03 ms on the RTX 2080 SUPER; the 600 dpi page was
+not re-measured.
 
 **Whole process, D3D12 against Vulkan** (RTX 5070, `--gpu-pages`, 150 dpi,
 first 64 pages of each fixture, hyperfine, 5 runs, medians in seconds):
@@ -162,7 +184,9 @@ first 64 pages of each fixture, hyperfine, 5 runs, medians in seconds):
 | **Sum** | 6.205 | 8.739 | **1.41** |
 
 Most of the gap is a fixed start-up cost: the one-page corpus-11 takes
-0.355 s against 0.189 s. On the timed page itself the two APIs are level
+0.355 s against 0.189 s. The table predates the word-at-a-time read-back;
+after it, corpus-04's first 64 pages driven by one thread (hyperfine, 15
+runs) went from 541 to 394 ms on Vulkan and from 739 to 580 ms on D3D12. On the timed page itself the two APIs are level
 (device raster and copy above). D3D12 never ran on an Intel adapter.
 
 ## CPU rasteriser
@@ -472,6 +496,12 @@ cargo run -p bench --release --features vulkan --bin page_gpu_bench
 
 # GPU pages on Direct3D 12 (Windows)
 cargo run -p bench --release --features d3d12 --bin page_gpu_bench -- --api d3d12
+
+# Linux against Windows on one machine (Linux driver; the Windows driver is
+# tests/compare/os_bench.ps1, and the CLI reference's "Cross-OS benchmark"
+# section gives the rows and options)
+tests/compare/os_bench.sh target/os-bench/linux
+target/release/os_bench summarize target/os-bench/linux target/os-bench/windows
 ```
 
 The corpus fixtures (`tests/fixtures/corpus-01` … `corpus-11`) are gitignored

@@ -7,7 +7,7 @@ covers two local engines, **Tesseract** (through the `leptess` crate) and
 LLM-based OCR is on [LLM Vision OCR Integration](LLM-Vision-OCR-Integration).
 
 Every Rust sample on this page was compile-checked (`cargo check`, 2026-11-17)
-against rasterrocket v2.4.0 (v2.4.1 is a rasteriser fix and changes no API) with `leptess` 0.14.0, `ocrs` 0.14.0,
+against rasterrocket v2.4.0 (v2.4.1 and v2.5.0 change no API they use) with `leptess` 0.14.0, `ocrs` 0.14.0,
 `rten` 0.28.0 and `anyhow` 1; none was run against real model data on that
 date.
 
@@ -48,7 +48,7 @@ has the details.
 
 ```toml
 [dependencies]
-rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.5.0" }
 leptess = "0.14"
 anyhow = "1"
 ```
@@ -104,8 +104,8 @@ fn ocr_pdf(path: &Path) -> anyhow::Result<Vec<String>> {
 
 ### Several threads
 
-`render_channel` renders pages on a background thread into a bounded
-channel; each worker owns its engine and takes pages from the shared
+`render_channel` renders pages into a bounded channel, driven by a thread
+of its own and rendered on a private pool of the library; each worker owns its engine and takes pages from the shared
 receiver.
 
 ```rust
@@ -160,9 +160,10 @@ fn ocr_pdf_parallel(path: &Path, workers: usize) -> anyhow::Result<Vec<(u32, Str
 
 `render_channel` returns a `std::sync::mpsc::Receiver`, which is not `Clone`,
 hence the mutex; a multi-consumer channel such as `crossbeam-channel` avoids
-it. Run the receiving loop on ordinary threads, not inside a `rayon::scope`:
-the producer runs on rayon's global pool (see the crate documentation of
-`render_channel`).
+it. The receiving loop may run on any thread, inside a Rayon pool too:
+since v2.5.0 the pages render on the library's own pool, never on a pool
+of the caller (before, a receiver drained inside Rayon's global pool could
+hang; see the crate documentation of `render_channel`).
 
 **Gray, not bilevel, for Tesseract.** Tesseract's LSTM recogniser reads gray
 levels; give it the gray page rather than a binarised one. For uneven
@@ -176,7 +177,7 @@ the better tools.
 
 ```toml
 [dependencies]
-rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.5.0" }
 ocrs = "0.14"
 rten = "0.28"
 anyhow = "1"
@@ -315,8 +316,8 @@ buffer:
 
 ```toml
 [dependencies]
-rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
-rasterrocket-camera = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.5.0" }
+rasterrocket-camera = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.5.0" }
 anyhow = "1"
 ```
 

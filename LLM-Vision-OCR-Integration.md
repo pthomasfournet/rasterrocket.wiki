@@ -33,11 +33,11 @@ pages. `encode_for_gcv` refuses pages that are not `PixelFormat::Gray8`
 Leave `RasterOptions::deskew` off for Cloud Vision, which deskews internally.
 
 The Rust samples on this page were compile-checked (`cargo check`, 2026-11-17)
-against rasterrocket v2.4.0 (v2.4.1 is a rasteriser fix and changes no API) with:
+against rasterrocket v2.4.0 (v2.4.1 and v2.5.0 change no API they use) with:
 
 ```toml
 [dependencies]
-rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.4.1" }
+rasterrocket = { git = "https://github.com/pthomasfournet/rasterrocket", tag = "v2.5.0" }
 anyhow = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["full"] }
